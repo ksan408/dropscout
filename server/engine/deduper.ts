@@ -159,15 +159,21 @@ export function mergeDealHit(
   const subCategory =
     existing.subCategory === 'GENERAL' ? incoming.subCategory : existing.subCategory;
   const ageHours = Math.max(0, (nowMs - Date.parse(lastSeenAt)) / 3_600_000);
+  const communityScore =
+    existing.communityScore !== null && incoming.communityScore !== null && incoming.communityScore !== undefined
+      ? Math.max(existing.communityScore, incoming.communityScore)
+      : (existing.communityScore ?? incoming.communityScore ?? null);
 
   const ruleScore = computeRuleScore({
     lane,
+    subCategory,
     discountPct: existing.discountPct ?? incoming.discountPct,
     salePrice: existing.salePrice ?? incoming.salePrice,
     promoCodeConfidence,
     trapFlags,
     seenCount,
     ageHours,
+    communityScore,
   });
   const { finalScore } = computeWatchAdjustedScore(
     {
@@ -203,6 +209,7 @@ export function mergeDealHit(
     aiScore: existing.aiScore,
     aiSummary: existing.aiSummary,
     finalScore,
+    communityScore,
     seenCount,
     heatScore,
     firstSeenAt,

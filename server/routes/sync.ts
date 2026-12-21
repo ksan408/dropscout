@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { CheapSharkIngestBodySchema } from '../../shared/schemas.js';
 import type { DealRepository } from '../db/repositoryTypes.js';
 import { seedDatabase } from '../db/seed.js';
+import { ingestCheapSharkDeals } from '../ingest/cheapsharkIngest.js';
 import type { SyncCoordinator } from '../ingest/poller.js';
 import { sendValidationError } from './validation.js';
 
@@ -43,6 +45,18 @@ export function createSyncRouter(repo: DealRepository, coordinator: SyncCoordina
     }
     const result = await seedDatabase(repo, { reset: parsed.data?.reset ?? false });
     res.json({ ok: true, ...result });
+  });
+
+  router.post('/ingest/cheapshark', async (req, res) => {
+    const parsed = CheapSharkIngestBodySchema.safeParse(req.body);
+    if (!parsed.success) {
+      sendValidationError(res, parsed.error);
+      return;
+    }
+    const result = await ingestCheapSharkDeals(repo, parsed.data.deals, {
+      feedId: parsed.data.feedId,
+    });
+    res.json(result);
   });
 
   return router;

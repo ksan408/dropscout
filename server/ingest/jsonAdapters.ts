@@ -1,15 +1,20 @@
+import { isValidCheapSharkDealId } from '../../shared/schemas.js';
 import type { FeedConfig, FeedType } from '../../shared/types.js';
 import type { RawFeedItemInput } from '../engine/rulesEngine.js';
+import { formatHttpFailure } from './feedXml.js';
 import { isAllowedFeedUrl } from './urlNormalizer.js';
 
 export const JSON_FEED_USER_AGENT =
-  'DropScout/1.0 (+https://dropscout.local; deal-aggregator)';
+  'DropScout/1.0 (+https://github.com/ksan408/dropscout)';
 const FETCH_TIMEOUT_MS = 8_000;
 
 export function inferFeedTypeFromUrl(url: string): FeedType {
   const lower = (url ?? '').toLowerCase();
   if (lower.includes('gamerpower.com/api/')) return 'JSON_GAMERPOWER';
   if (lower.includes('cheapshark.com/api/')) return 'JSON_CHEAPSHARK';
+  if (lower.includes('store.steampowered.com/api/featuredcategories')) {
+    return 'JSON_STEAM_SPECIALS';
+  }
   return 'RSS';
 }
 
@@ -162,7 +167,7 @@ export function parseCheapSharkPayload(
 
     const title = String(r.title ?? '').trim();
     const dealId = String(r.dealID ?? '').trim();
-    if (!title || !dealId) continue;
+    if (!title || !dealId || !isValidCheapSharkDealId(dealId)) continue;
 
     const salePrice = Number(r.salePrice);
     const normalPrice = Number(r.normalPrice);
@@ -216,6 +221,84 @@ export function parseCheapSharkPayload(
   return items;
 }
 
+export function parseSteamSpecialsPayload(
+  payload: unknown,
+  opts: {
+    feedId: string;
+    feedName: string;
+    maxItems?: number;
+    nowMs?: number;
+  },
+): RawFeedItemInput[] {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Steam API returned invalid JSON object');
+  }
+  const specials = (payload as { specials?: { items?: unknown } }).specials;
+  if (!specials || !Array.isArray(specials.items)) {
+    throw new Error('Steam API response missing specials.items array');
+  }
+  const maxItems = Math.max(1, opts.maxItems ?? 30);
+  const items: RawFeedItemInput[] = [];
+
+  for (const row of specials.items) {
+    if (items.length >= maxItems) break;
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const discountPct = Number(r.discount_percent ?? 0);
+    if (!r.discounted || !Number.isFinite(discountPct) || discountPct < 50) continue;
+
+    const id = Number(r.id);
+    const name = String(r.name ?? '').trim();
+    if (!Number.isInteger(id) || id <= 0 || !name) continue;
+
+    const origCents = Number(r.original_price);
+    const finalCents = Number(r.final_price);
+    const origPrice = Number.isFinite(origCents) && origCents > 0 ? Number((origCents / 100).toFixed(2)) : null;
+    const salePrice = Number.isFinite(finalCents) && finalCents >= 0 ? Number((finalCents / 100).toFixed(2)) : null;
+    const isFree = salePrice === 0;
+    const kind = Number(r.type) === 1 ? 'sub' : Number(r.type) === 2 ? 'bundle' : 'app';
+    const expSec = Number(r.discount_expiration);
+    const expiresAt =
+      Number.isFinite(expSec) && expSec > 0 ? new Date(expSec * 1000).toISOString() : null;
+
+    const valueLabel =
+      isFree && origPrice
+        ? `$0.00 (Reg $${origPrice.toFixed(2)})`
+        : isFree
+          ? '$0.00 Free'
+          : salePrice !== null && origPrice !== null
+            ? `$${salePrice.toFixed(2)} (Reg $${origPrice.toFixed(2)})`
+            : `${Math.round(discountPct)}% Off`;
+
+    items.push({
+      feedId: opts.feedId,
+      feedName: opts.feedName,
+      feedCategoryHint: isFree ? 'FREEBIE' : 'COUPON',
+      rawTitle: `Steam: ${name} (${Math.round(discountPct)}% Off)`,
+      rawSummary: `Steam Featured Special — ${Math.round(discountPct)}% off${origPrice ? ` (Regular $${origPrice.toFixed(2)})` : ''}.`,
+      rawUrl: `https://store.steampowered.com/${kind}/${id}`,
+      expiresAt,
+      nowMs: opts.nowMs,
+      forcedLane: isFree ? 'FREEBIE' : 'COUPON',
+      forcedSubCategory: 'DIGITAL',
+      forcedMerchant: 'Steam',
+      forcedSalePrice: salePrice,
+      forcedOrigPrice: origPrice,
+      forcedDiscountPct: Math.min(100, Math.round(discountPct)),
+      forcedValueLabel: valueLabel,
+    });
+  }
+
+  return items;
+}
+
+export type HttpFetchError = Error & {
+  statusCode?: number;
+  cfMitigated?: string | null;
+  bodySnippet?: string;
+  response?: Response;
+};
+
 async function fetchJsonWithGuard(
   url: string,
   fetchFn: typeof fetch,
@@ -229,7 +312,7 @@ async function fetchJsonWithGuard(
     const res = await fetchFn(url, {
       headers: {
         'User-Agent': JSON_FEED_USER_AGENT,
-        Accept: 'application/json, text/plain;q=0.5',
+        Accept: 'application/json',
       },
       redirect: 'follow',
       signal: controller.signal,
@@ -237,16 +320,16 @@ async function fetchJsonWithGuard(
     if (res.url && !isAllowedFeedUrl(res.url).ok) {
       throw new Error('Feed redirect target blocked (private/loopback host)');
     }
+    const text = await res.text();
     if (!res.ok) {
-      const err = new Error(`HTTP ${res.status} ${res.statusText}`.trim()) as Error & {
-        statusCode?: number;
-        response?: Response;
-      };
-      err.statusCode = res.status;
+      const diag = formatHttpFailure(res, text);
+      const err = new Error(diag.message) as HttpFetchError;
+      err.statusCode = diag.statusCode;
+      err.cfMitigated = diag.cfMitigated;
+      err.bodySnippet = diag.bodySnippet;
       err.response = res;
       throw err;
     }
-    const text = await res.text();
     let payload: unknown;
     try {
       payload = JSON.parse(text);
@@ -288,6 +371,20 @@ export async function fetchCheapSharkDeals(
   return { items, statusCode };
 }
 
+export async function fetchSteamSpecialsDeals(
+  feed: Pick<FeedConfig, 'id' | 'name' | 'url'>,
+  opts: { maxItems?: number; nowMs?: number; fetchFn?: typeof fetch } = {},
+): Promise<{ items: RawFeedItemInput[]; statusCode: number }> {
+  const { statusCode, payload } = await fetchJsonWithGuard(feed.url, opts.fetchFn ?? fetch);
+  const items = parseSteamSpecialsPayload(payload, {
+    feedId: feed.id,
+    feedName: feed.name,
+    maxItems: opts.maxItems,
+    nowMs: opts.nowMs,
+  });
+  return { items, statusCode };
+}
+
 export async function testJsonFeed(
   feedType: Exclude<FeedType, 'RSS'>,
   url: string,
@@ -296,6 +393,8 @@ export async function testJsonFeed(
 ): Promise<{
   ok: boolean;
   statusCode?: number;
+  cfMitigated?: string | null;
+  bodySnippet?: string;
   itemCount: number;
   sampleTitles: string[];
   error?: string;
@@ -307,10 +406,15 @@ export async function testJsonFeed(
             { id: 'test-feed', name: 'GamerPower Giveaways', url },
             { includeExtras, maxItems: 50, fetchFn },
           )
-        : await fetchCheapSharkDeals(
-            { id: 'test-feed', name: 'CheapShark PC Deals', url },
-            { maxItems: 50, fetchFn },
-          );
+        : feedType === 'JSON_STEAM_SPECIALS'
+          ? await fetchSteamSpecialsDeals(
+              { id: 'test-feed', name: 'Steam Specials (50%+ Off)', url },
+              { maxItems: 50, fetchFn },
+            )
+          : await fetchCheapSharkDeals(
+              { id: 'test-feed', name: 'CheapShark PC Deals', url },
+              { maxItems: 50, fetchFn },
+            );
     return {
       ok: true,
       statusCode: res.statusCode,
@@ -318,12 +422,15 @@ export async function testJsonFeed(
       sampleTitles: res.items.slice(0, 5).map((i) => i.rawTitle),
     };
   } catch (err) {
+    const httpErr = err as HttpFetchError;
     return {
       ok: false,
-      statusCode: (err as { statusCode?: number }).statusCode,
+      statusCode: httpErr.statusCode,
+      cfMitigated: httpErr.cfMitigated ?? null,
+      bodySnippet: httpErr.bodySnippet,
       itemCount: 0,
       sampleTitles: [],
-      error: err instanceof Error ? err.message.slice(0, 240) : String(err).slice(0, 240),
+      error: err instanceof Error ? err.message.slice(0, 280) : String(err).slice(0, 280),
     };
   }
 }

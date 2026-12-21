@@ -102,6 +102,8 @@ export function buildSeedDeals(now = Date.now()): DealUpsertInput[] {
       const heatScore = Number((ruleScore * 0.8 + seenCount * 1.6 + Math.max(0, 3 - ageMins / 120)).toFixed(2));
       const hasHardTrap = trapFlags.some((f) => f === 'NEW_LINE_PORTIN' || f === 'BILL_CREDITS' || f === 'EXPIRED');
       const isExpired = trapFlags.includes('EXPIRED');
+      const isSlickdealsFp = feeds.some(([fid]) => fid === 'feed-slickdeals-fp');
+      const communityScore = isSlickdealsFp ? Math.round(ruleScore * 12) : null;
       return {
         id,
         dedupeKey: `seed:${id}`,
@@ -124,6 +126,7 @@ export function buildSeedDeals(now = Date.now()): DealUpsertInput[] {
         aiScore: null,
         aiSummary: null,
         finalScore: ruleScore,
+        communityScore,
         seenCount,
         heatScore,
         firstSeenAt,

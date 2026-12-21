@@ -71,6 +71,18 @@ export function DealCard({
           >
             {deal.finalScore.toFixed(1)}
           </span>
+          {deal.communityScore !== null && deal.communityScore !== undefined && (
+            <span
+              className="rounded px-1.5 py-0.5 font-mono font-semibold tabular-nums"
+              style={{
+                backgroundColor: deal.communityScore >= 25 ? 'var(--lane-freebie-bg)' : 'var(--bg-elevated)',
+                color: deal.communityScore >= 25 ? 'var(--lane-freebie-text)' : 'var(--text-secondary)',
+              }}
+              title={`Community thumb score: ${deal.communityScore}`}
+            >
+              ▲ {deal.communityScore}
+            </span>
+          )}
           {deal.subCategory === 'GEAR_TECH' && (
             <span
               className="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide"

@@ -232,6 +232,7 @@ export function WatchFeedsSection({
           <option value="RSS">RSS</option>
           <option value="JSON_GAMERPOWER">GP</option>
           <option value="JSON_CHEAPSHARK">CS</option>
+          <option value="JSON_STEAM_SPECIALS">Steam</option>
         </select>
         <input
           type="number"

@@ -34,11 +34,11 @@ export function WatchQualitySection({ settings, onUpdateSettings }: WatchQuality
 
   const setQualityMode = (mode: QualityMode) => {
     const patch: Partial<AppSettings> = { qualityMode: mode };
-    if (mode === 'STRICT' && settings.minScore === 0) patch.minScore = 6.0;
+    if ((mode === 'STRICT' || mode === 'WOW') && settings.minScore === 0) patch.minScore = 6.0;
     void onUpdateSettings(patch);
   };
 
-  const isStrict = settings.qualityMode === 'STRICT';
+  const isStrictLike = settings.qualityMode === 'STRICT' || settings.qualityMode === 'WOW';
 
   return (
     <section
@@ -52,18 +52,31 @@ export function WatchQualitySection({ settings, onUpdateSettings }: WatchQuality
             <span>Quality Gate &amp; Anti-Junk</span>
           </h2>
           <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-            Strict mode drops filler, non-deal tech news, trinkets, and low-signal OTHER posts.
+            Strict drops filler, roundups, banners, and shipping-only codes; Wow Only requires high community thumbs, true $0 freebies, genuine B1G1/credit bundles, or ≥45% verified off.
           </p>
         </div>
 
         <div className="inline-flex rounded-lg border p-0.5" style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}>
           {(
             [
-              ['STRICT', 'Strict — No Junk'],
+              ['WOW', 'Wow Only'],
+              ['STRICT', 'Strict'],
               ['ALL', 'All Deals'],
             ] as const
           ).map(([mode, label]) => {
             const active = settings.qualityMode === mode;
+            const activeBg =
+              mode === 'WOW'
+                ? 'var(--lane-coupon-bg)'
+                : mode === 'STRICT'
+                  ? 'var(--lane-freebie-bg)'
+                  : 'var(--bg-elevated)';
+            const activeText =
+              mode === 'WOW'
+                ? 'var(--lane-coupon-text)'
+                : mode === 'STRICT'
+                  ? 'var(--lane-freebie-text)'
+                  : 'var(--text-primary)';
             return (
               <button
                 key={mode}
@@ -72,8 +85,8 @@ export function WatchQualitySection({ settings, onUpdateSettings }: WatchQuality
                 onClick={() => setQualityMode(mode)}
                 className="min-h-[38px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap"
                 style={{
-                  backgroundColor: active ? (mode === 'STRICT' ? 'var(--lane-freebie-bg)' : 'var(--bg-elevated)') : 'transparent',
-                  color: active ? (mode === 'STRICT' ? 'var(--lane-freebie-text)' : 'var(--text-primary)') : 'var(--text-secondary)',
+                  backgroundColor: active ? activeBg : 'transparent',
+                  color: active ? activeText : 'var(--text-secondary)',
                 }}
               >
                 {label}
@@ -83,8 +96,8 @@ export function WatchQualitySection({ settings, onUpdateSettings }: WatchQuality
         </div>
       </div>
 
-      {/* Min score slider + GamerPower extras toggle */}
-      <div className="grid gap-3 sm:grid-cols-2">
+      {/* Min score slider + Min community thumbs + GamerPower extras toggle */}
+      <div className="grid gap-3 sm:grid-cols-3">
         <label
           className="flex flex-col gap-2 rounded-lg border p-3"
           style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
@@ -93,7 +106,7 @@ export function WatchQualitySection({ settings, onUpdateSettings }: WatchQuality
             <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
               Minimum Score
             </span>
-            <span className="font-mono font-semibold tabular-nums" style={{ color: isStrict ? 'var(--lane-freebie-text)' : 'var(--text-secondary)' }}>
+            <span className="font-mono font-semibold tabular-nums" style={{ color: isStrictLike ? 'var(--lane-freebie-text)' : 'var(--text-secondary)' }}>
               {settings.minScore.toFixed(1)} / 10
             </span>
           </div>
@@ -105,6 +118,30 @@ export function WatchQualitySection({ settings, onUpdateSettings }: WatchQuality
             value={settings.minScore}
             onChange={(e) => void onUpdateSettings({ minScore: Number(e.target.value) })}
             aria-label="Minimum deal score"
+            className="w-full accent-[#5F8D6A]"
+          />
+        </label>
+
+        <label
+          className="flex flex-col gap-2 rounded-lg border p-3"
+          style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
+        >
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium" style={{ color: 'var(--text-primary)' }}>
+              Min Community Thumbs
+            </span>
+            <span className="font-mono font-semibold tabular-nums" style={{ color: isStrictLike ? 'var(--lane-freebie-text)' : 'var(--text-secondary)' }}>
+              ▲ {settings.minCommunityThumbs}
+            </span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            value={settings.minCommunityThumbs}
+            onChange={(e) => void onUpdateSettings({ minCommunityThumbs: Number(e.target.value) })}
+            aria-label="Minimum community thumbs"
             className="w-full accent-[#5F8D6A]"
           />
         </label>

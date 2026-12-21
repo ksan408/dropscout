@@ -199,6 +199,7 @@ export async function sendTestAlert(
     aiScore: null,
     aiSummary: null,
     finalScore: 9.0,
+    communityScore: null,
     seenCount: 2,
     heatScore: 10.5,
     firstSeenAt: nowIso,

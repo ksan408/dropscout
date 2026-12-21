@@ -58,6 +58,7 @@ export const HideTrapsConfigSchema = z.object({
   AUTO_RENEWS: z.boolean(),
   MEMBERSHIP_REQUIRED: z.boolean(),
   REBATE: z.boolean(),
+  SHIPPING_ONLY: z.boolean().default(true),
   EXPIRED: z.boolean(),
 });
 
@@ -74,6 +75,7 @@ export const DealQuerySchema = z.object({
   includeDismissed: QueryBoolSchema.optional(),
   hideTraps: z.string().max(400).optional(),
   minScore: z.coerce.number().min(0).max(10).optional(),
+  minCommunityThumbs: z.coerce.number().int().min(0).max(500).optional(),
   qualityMode: QualityModeSchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).default(60),
   offset: z.coerce.number().int().min(0).max(5000).default(0),
@@ -169,8 +171,10 @@ export const AppSettingsSchema = z.object({
   pollEnabled: z.boolean(),
   qualityMode: QualityModeSchema,
   minScore: z.number().min(0).max(10),
+  minCommunityThumbs: z.number().int().min(0).max(500),
   includeGameExtras: z.boolean(),
   junkBlocklist: z.array(z.string().trim().min(1).max(60)).max(200),
+  junkBlocklistVersion: z.number().int().min(1).max(100).optional(),
   trinketBlocklist: z.array(z.string().trim().min(1).max(60)).max(100),
   webhookType: WebhookTypeSchema,
   webhookUrl: WebhookUrlSchema,
@@ -215,6 +219,7 @@ const DealWithSourcesSchema = z.object({
   aiScore: z.number().min(0).max(10).nullable(),
   aiSummary: z.string().max(400).nullable(),
   finalScore: z.number().min(0).max(10),
+  communityScore: z.number().int().min(-10000).max(100000).nullable().optional().transform((v) => v ?? null),
   seenCount: z.number().int().min(1),
   heatScore: z.number().finite().min(0),
   firstSeenAt: z.string().min(1).max(40),
@@ -271,8 +276,10 @@ export const BackupPayloadSchema = z.object({
       webhookUrl: WebhookUrlSchema.optional(),
       qualityMode: QualityModeSchema.optional(),
       minScore: z.number().min(0).max(10).optional(),
+      minCommunityThumbs: z.number().int().min(0).max(500).optional(),
       includeGameExtras: z.boolean().optional(),
       junkBlocklist: z.array(z.string().trim().min(1).max(60)).max(200).optional(),
+      junkBlocklistVersion: z.number().int().min(1).max(100).optional(),
       trinketBlocklist: z.array(z.string().trim().min(1).max(60)).max(100).optional(),
     })
     .optional(),
@@ -287,4 +294,38 @@ export const AiEnrichmentItemSchema = z.object({
 
 export const AiEnrichmentBatchSchema = z.object({
   items: z.array(AiEnrichmentItemSchema).max(30),
+});
+
+export function isValidCheapSharkDealId(raw: string): boolean {
+  if (!/^[A-Za-z0-9%+/=_-]{4,120}$/.test(raw)) return false;
+  try {
+    const decoded = decodeURIComponent(raw);
+    return /^[A-Za-z0-9+/=_-]{4,120}$/.test(decoded);
+  } catch {
+    return false;
+  }
+}
+
+export const CheapSharkIngestItemSchema = z.object({
+  title: z.string().trim().min(1).max(200),
+  dealID: z
+    .string()
+    .trim()
+    .refine(isValidCheapSharkDealId, { message: 'Invalid CheapShark dealID format' }),
+  storeID: z.string().trim().min(1).max(16).default('1'),
+  salePrice: z.union([z.string().max(24), z.number().finite().nonnegative()]),
+  normalPrice: z.union([z.string().max(24), z.number().finite().nonnegative()]),
+  savings: z.union([z.string().max(24), z.number().finite().min(0).max(100)]),
+  isOnSale: z.union([z.string().max(4), z.number()]).optional(),
+  metacriticScore: z.union([z.string().max(12), z.number()]).optional(),
+  steamRatingPercent: z.union([z.string().max(12), z.number()]).optional(),
+  steamRatingText: z.string().max(80).nullable().optional(),
+  steamRatingCount: z.union([z.string().max(16), z.number()]).optional(),
+  lastChange: z.union([z.string().max(24), z.number()]).optional(),
+  url: HttpUrlSchema.optional(),
+});
+
+export const CheapSharkIngestBodySchema = z.object({
+  feedId: z.string().trim().min(1).max(120).optional(),
+  deals: z.array(CheapSharkIngestItemSchema).max(40),
 });

@@ -20,6 +20,7 @@ interface FeedViewProps {
   hideTraps: HideTrapsConfig;
   qualityMode: QualityMode;
   minScore: number;
+  minCommunityThumbs: number;
   savedOnly: boolean;
   includeDismissed: boolean;
   syncTick: number;
@@ -40,6 +41,7 @@ export function FeedView({
   hideTraps,
   qualityMode,
   minScore,
+  minCommunityThumbs,
   savedOnly,
   includeDismissed,
   syncTick,
@@ -70,6 +72,7 @@ export function FeedView({
         hideTraps,
         qualityMode,
         minScore,
+        minCommunityThumbs,
         limit: 80,
       },
       onApiStatus,

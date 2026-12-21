@@ -61,9 +61,17 @@ GEMINI_MODEL=gemini-2.5-flash
 # Optional default webhook targets
 NTFY_TOPIC_URL=
 DISCORD_WEBHOOK_URL=
+
+# Optional future upgrade: IsThereAnyDeal API v2 key for historical all-time-low (historyLow) alerts
+# ITAD_API_KEY=
 ```
 
-> **Note on Reddit RSS feeds:** Starter Reddit feeds (`r/freebies`, `r/FreeGameFindings`, `r/deals`, `r/coupons`) default to 45–60 minute poll intervals with per-host 1.5s spacing and exponential backoff. If Reddit returns `HTTP 429` or `HTTP 404` on your network, DropScout automatically marks that feed `BACKOFF`/`ERROR` without interrupting Slickdeals, Hip2Save, or other feeds.
+### Feed Sources, CheapShark CORS Fallback & Quality Gate v2
+
+- **Zero-key curated defaults:** Slickdeals Frontpage (with live `Thumb Score` parsing), DealNews, 9to5Toys, Doctor of Credit, gun.deals (with ammo `$/rd` parsing), **GamerPower Giveaways**, **Steam Specials (50%+ Off)**, and **CheapShark PC Deals**. Higher-volume coupon/forum feeds (`Hip2Save`, `Money Saving Mom`, `Slickdeals Popular`, `TechBargains`, `Slickdeals Hot Deals Forum`, and `GG.deals Freebies`) are preconfigured but disabled by default and toggleable in **Watch**.
+- **CheapShark browser CORS fallback:** If Cloudflare Workers or a shared server IP receives `HTTP 403` from CheapShark, clicking **Sync** or **Test** automatically fetches CheapShark directly from your browser via CORS, filters out shovelware (`>= 65%` off and `>= 200` Steam reviews or `>= 75` Metacritic), and posts the normalized payload to `POST /api/ingest/cheapshark` (strictly Zod-validated).
+- **Quality Modes (`Wow Only` / `Strict` / `All Deals`):** `Strict` drops shipping-only codes, editorial roundups, generic `"Up to X% off"` banners, and filler junk while respecting `Min Score` and `Min Community Thumbs` (default `▲ 25`). `Wow Only` surfaces only high-thumb community deals, verified `$0` freebies, genuine B1G1/credit bundles, or exact-priced `>= 45%` off drops (plus any `BOOST` watchlisted keywords).
+- **Optional future IsThereAnyDeal (`ITAD_API_KEY`) upgrade:** Core PC game feeds require zero keys. If you later want verified all-time-low (`historyLow`) price alerts across PC storefronts, an IsThereAnyDeal API v2 adapter can be added behind `ITAD_API_KEY` (already reserved as an optional commented env var in `.env.example`).
 
 ---
 
@@ -87,9 +95,9 @@ Recommended zero-cost HTTPS options for LAN / personal phone access:
 
 ## 3. Cloudflare Workers + D1 Deployment
 
-DropScout ships with a ready-to-deploy Web-standard Worker entrypoint ([`worker/index.ts`](file:///home/antigravity/dropscout/worker/index.ts)), an async D1 repository ([`server/db/d1Repository.ts`](file:///home/antigravity/dropscout/server/db/d1Repository.ts)), [`migrations/0001_init.sql`](file:///home/antigravity/dropscout/migrations/0001_init.sql), and [`wrangler.jsonc`](file:///home/antigravity/dropscout/wrangler.jsonc). Local Node + SQLite development remains unchanged.
+DropScout ships with a ready-to-deploy Web-standard Worker entrypoint (`worker/index.ts`), an async D1 repository (`server/db/d1Repository.ts`), SQL migrations (`migrations/0001_init.sql`, `migrations/0002_feeds_and_quality.sql`, `migrations/0003_quality_v2.sql`), and `wrangler.jsonc`. Local Node + SQLite development remains unchanged.
 
-1. **Create the D1 database** (one-time) and paste its returned `database_id` into `wrangler.jsonc` (replacing `REPLACE_WITH_YOUR_D1_DATABASE_ID`):
+1. **Create the D1 database** (one-time) and paste its returned `database_id` into `wrangler.jsonc`:
    ```powershell
    npx wrangler d1 create dropscout-db
    ```
@@ -97,11 +105,12 @@ DropScout ships with a ready-to-deploy Web-standard Worker entrypoint ([`worker/
    ```powershell
    npm run build:client
    ```
-3. **Apply the D1 schema migration and deploy:**
+3. **Apply the D1 schema migrations and deploy:**
    ```powershell
    npx wrangler d1 migrations apply dropscout-db --remote
    npx wrangler deploy
    ```
+   *(Each statement in `migrations/0003_quality_v2.sql` also uses plain ASCII single quotes with zero `--` comments so it can be pasted directly into the Cloudflare D1 Console if needed.)*
 4. **Optional first-time demo seed on your deployed Worker:** open **Watch → Load Demo Seed**, or run:
    ```powershell
    Invoke-RestMethod -Method Post -Uri "https://<your-worker>.workers.dev/api/seed" -ContentType "application/json" -Body "{}"

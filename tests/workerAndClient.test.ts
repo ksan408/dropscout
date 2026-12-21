@@ -215,6 +215,18 @@ describe('Cloudflare Worker + D1DealRepository + Cron isolation', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
+        if (u.includes('store.steampowered.com/api/featuredcategories')) {
+          return new Response(
+            JSON.stringify({
+              specials: {
+                items: [
+                  { id: 1091500, type: 0, name: 'Cyberpunk 2077', discounted: true, discount_percent: 65, original_price: 5999, final_price: 2099 },
+                ],
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         return new Response(
           `<?xml version="1.0"?><rss version="2.0"><channel><item><title>Steam: Free Indie Puzzle Game 100% Off</title><link>https://store.steampowered.com/app/55555</link><description>Free to keep today</description><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`,
           { status: 200, headers: { 'Content-Type': 'application/rss+xml' } },
@@ -226,5 +238,104 @@ describe('Cloudflare Worker + D1DealRepository + Cron isolation', () => {
     } finally {
       shim.close();
     }
+  });
+
+  it('validates POST /api/ingest/cheapshark payloads, filters shovelware, rejects bad dealIDs, and updates feed health', async () => {
+    const shim = createSqliteD1Shim();
+    const env: WorkerEnv = {
+      DB: shim.db,
+      ASSETS: { fetch: vi.fn(async () => new Response('SPA')) },
+    };
+    try {
+      await handleApiRequest(new Request('https://dropscout.workers.dev/api/health'), env);
+
+      // Mark cheapshark feed as previously errored with 403
+      const repo = new D1DealRepository(shim.db);
+      await repo.updateFeed('feed-cheapshark', {
+        status: 'ERROR',
+        lastError: 'HTTP 403 Forbidden',
+        consecutiveFailures: 2,
+      });
+
+      // 1. Valid deal + shovelware deal in same payload -> only valid accepted, feed recovers to OK
+      const okRes = await handleApiRequest(
+        new Request('https://dropscout.workers.dev/api/ingest/cheapshark', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            feedId: 'feed-cheapshark',
+            deals: [
+              {
+                title: 'Hades',
+                dealID: 'OLvl44w7DwFouwpDFiVL9Ge7K2Lsqak%2FMEGjpj7mU%2FQ%3D',
+                storeID: '1',
+                salePrice: '6.24',
+                normalPrice: '24.99',
+                savings: '75.03',
+                isOnSale: '1',
+                steamRatingCount: '240000',
+                metacriticScore: '93',
+                steamRatingPercent: '98',
+                steamRatingText: 'Overwhelmingly Positive',
+              },
+              {
+                title: 'Asset Flip Garbage',
+                dealID: 'flip9999',
+                storeID: '1',
+                salePrice: '0.49',
+                normalPrice: '9.99',
+                savings: '95.0',
+                isOnSale: '1',
+                steamRatingCount: '8',
+                metacriticScore: '0',
+              },
+            ],
+          }),
+        }),
+        env,
+      );
+      expect(okRes.status).toBe(200);
+      const okBody = await okRes.json();
+      expect(okBody.ok).toBe(true);
+      expect(okBody.parsed).toBe(1);
+      expect(okBody.added).toBe(1);
+
+      const csFeed = await repo.getFeedById('feed-cheapshark');
+      expect(csFeed?.status).toBe('OK');
+      expect(csFeed?.lastError).toBeNull();
+      expect(csFeed?.lastItemCount).toBe(1);
+
+      // 2. Invalid/malformed dealID rejected with 400
+      const badRes = await handleApiRequest(
+        new Request('https://dropscout.workers.dev/api/ingest/cheapshark', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            deals: [
+              {
+                title: 'Bad Deal',
+                dealID: '../../evil?redirect=https://evil.example',
+                storeID: '1',
+                salePrice: '1.00',
+                normalPrice: '10.00',
+                savings: '90',
+                steamRatingCount: '500',
+              },
+            ],
+          }),
+        }),
+        env,
+      );
+      expect(badRes.status).toBe(400);
+    } finally {
+      shim.close();
+    }
+  });
+
+  it('keeps migrations/0003_quality_v2.sql free of -- comments and smart quotes for Cloudflare D1 Console', () => {
+    const sql = fs.readFileSync(path.resolve(process.cwd(), 'migrations', '0003_quality_v2.sql'), 'utf8');
+    expect(sql).not.toMatch(/--/);
+    expect(sql).not.toMatch(/[\u2018\u2019\u201C\u201D]/);
+    expect(sql).toContain('ALTER TABLE deals ADD COLUMN community_score INTEGER;');
   });
 });

@@ -11,13 +11,23 @@ import { computeWatchAdjustedScore } from '../db/mappers.js';
 import { sanitizeHtmlToText, sanitizeTitle, sanitizeUrl } from '../ingest/sanitizer.js';
 import { normalizeDealUrl } from '../ingest/urlNormalizer.js';
 import { extractPromoCode } from './codeExtractor.js';
-import { extractPricing, inferMerchant, type ParsedPricing } from './dealMetadata.js';
+import {
+  extractPricing,
+  inferMerchant,
+  isKnownBrand,
+  isShippingOnlyPromo,
+  stripShippingAndPerkPhrases,
+  type ParsedPricing,
+} from './dealMetadata.js';
 import {
   extractPricePerRound,
   getSourceTrustScoreDelta,
   getSourceTrustTier,
+  isClickbaitHype,
   isGearOrTechDeal,
   isNonDealTechArticle,
+  isSeasonalFiller,
+  stripClickbaitPrefix,
 } from './qualityGate.js';
 import { detectTraps } from './trapDetector.js';
 
@@ -45,6 +55,7 @@ export interface RawFeedItemInput {
   rawUrl: string;
   publishedAt?: string;
   nowMs?: number;
+  communityScore?: number | null;
   forcedLane?: DealLane;
   forcedSubCategory?: DealSubCategory;
   forcedMerchant?: string;
@@ -59,11 +70,13 @@ const NO_PURCHASE_RE = /\bno\s+purchase\s+(?:req(?:uired)?|necessary)\b/i;
 const TRIAL_RE =
   /\b(free\s+trial|no[\s-]cost\s+trial|trial\s+membership|\d+[\s-]?day(?:s)?\s+free|\d+\s+months?\s+free)\b/i;
 const BOGO_RE =
-  /\b(bogo|b1g1|b2g1|b3g1|buy\s+(?:1|one|2|two|3|three|\d+)\s+get\s+(?:1|one|2|two|\d+)|buy\s+(?:\$?\d+|one|two|three)\b[^.!?;]{0,35}\bget\s+\$\d+|free\s+gift\s+with|free\s+\$?\d+\s+(?:gift\s*card|credit)\s+(?:when|with)|free\s+credit\s+when)\b/i;
+  /\b(bogo(?:\s*\d{1,2}%\s*off)?|b1g1(?:\s*\d{1,2}%\s*off)?|b2g1|b3g1|buy\s+(?:1|one|2|two|3|three|\d+)\s*,?\s*get\s+(?:1|one|2|two|\d+)|buy\s+(?:1|one)\s*,?\s*get\s+(?:(?:the\s+)?(?:2nd|second)\s+)?\d{1,2}%\s*off|buy\s+(?:\$?\d+|one|two|three)\b[^.!?;]{0,35}\bget\s+\$\d+|free\s+gift\s+with|free\s+\$?\d+\s+(?:gift\s*card|credit)\s+(?:when|with)|free\s+credit\s+when)\b/i;
 const WITH_PURCHASE_RE =
   /\b(?:w\/|with)\s+(?:any\s+)?(?:\$\d+(?:\.\d{2})?\+?\s*)?(?:purchase|order)\b/i;
 const FREEBIE_RE =
   /(\$0(?:\.00)?\b|\bfreebie\b|\bfree\s+sample\b|\bfree\s+game\b|\bfree\s+to\s+keep\b|\b100%\s*off\b|\bno\s+purchase\s+(?:necessary|req(?:uired)?)\b|\bfree\s+download\b|\bfree\s+food\b|\bfree\s+.{1,30}\bw\/\s*app\b|^free\b)/i;
+const EXPLICIT_ZERO_AFTER_RE =
+  /\$0(?:\.00)?\s+after\b|\bfree\s+after\s+(?:rebate|mir|mail[\s-]?in\s+rebate|credits?|cash\s*back)\b/i;
 const COUPON_RE =
   /(\[ac\]|\$\d+(?:\.\d{2})?\s*ac\b|\bafter\s+coupon\b|\bpromo\s+code\b|\bcoupon\s+code\b|\bclip\s+coupon\b|\bstackable\b|\bsubscribe\s*&\s*save\b|\bs&s\b|\bsns\b)/i;
 
@@ -72,27 +85,37 @@ export function classifyLane(
   summary = '',
   opts: { categoryHint?: FeedCategoryHint; discountPct?: number | null; hasPromoCode?: boolean } = {},
 ): DealLane {
-  const combined = `${title} ${summary}`.trim();
-  const hasNoPurchase = NO_PURCHASE_RE.test(combined);
-  const discountPct = opts.discountPct ?? extractPricing(combined).discountPct;
+  if (isShippingOnlyPromo(title)) {
+    return 'OTHER';
+  }
 
-  if (TRIAL_RE.test(title) || (TRIAL_RE.test(combined) && !/\b(?:freebie|free\s+game)\b/i.test(title))) {
+  const strippedTitle = stripShippingAndPerkPhrases(title);
+  const strippedSummary = stripShippingAndPerkPhrases(summary);
+  const combined = `${strippedTitle} ${strippedSummary}`.trim();
+  const hasNoPurchase = NO_PURCHASE_RE.test(combined);
+  const titlePricing = extractPricing(strippedTitle, undefined, strippedSummary);
+  const discountPct = opts.discountPct ?? titlePricing.discountPct;
+
+  if (TRIAL_RE.test(strippedTitle) || (TRIAL_RE.test(combined) && !/\b(?:freebie|free\s+game)\b/i.test(strippedTitle))) {
     return 'TRIAL';
   }
 
-  if (BOGO_RE.test(title) || BOGO_RE.test(combined)) {
+  if (BOGO_RE.test(strippedTitle) || BOGO_RE.test(combined)) {
     return 'BOGO';
   }
 
   // Downgrade "Free <item> w/ purchase" into BOGO unless text says no purchase required
-  if (!hasNoPurchase && WITH_PURCHASE_RE.test(combined) && /\bfree\b/i.test(combined)) {
+  if (!hasNoPurchase && WITH_PURCHASE_RE.test(strippedTitle) && /\bfree\b/i.test(strippedTitle)) {
     return 'BOGO';
   }
 
+  // Title-first rule for FREEBIE: never classify from RSS body alone, and disqualify paid prices > $0
+  const hasPaidTitlePrice = titlePricing.salePrice !== null && titlePricing.salePrice > 0;
+  const allowsFreeAfter = EXPLICIT_ZERO_AFTER_RE.test(strippedTitle);
   if (
-    FREEBIE_RE.test(title) ||
-    FREEBIE_RE.test(summary) ||
-    (opts.categoryHint === 'FREEBIE' && /\bfree\b/i.test(title))
+    (!hasPaidTitlePrice || allowsFreeAfter) &&
+    (FREEBIE_RE.test(strippedTitle) ||
+      (opts.categoryHint === 'FREEBIE' && /\bfree\b/i.test(strippedTitle)))
   ) {
     return 'FREEBIE';
   }
@@ -115,6 +138,9 @@ export function classifySubCategory(
   merchant: string,
   categoryHint?: FeedCategoryHint,
 ): DealSubCategory {
+  if (isShippingOnlyPromo(title)) {
+    return 'GENERAL';
+  }
   const text = `${merchant} ${title} ${summary}`;
   if (/\b(gift\s*card|store credit|statement credit|cash\s*back|gc\b|reward credit|rebate credit)\b/i.test(text)) {
     return 'CREDIT';
@@ -158,7 +184,15 @@ export function computeRuleScore(params: {
   seenCount: number;
   ageHours: number;
   sourceTrustDelta?: number;
+  communityScore?: number | null;
+  isKnownBrand?: boolean;
+  isClickbait?: boolean;
+  isSeasonal?: boolean;
 }): number {
+  if (params.trapFlags.includes('SHIPPING_ONLY')) {
+    return 2.5;
+  }
+
   const baseByLane: Record<DealLane, number> = {
     FREEBIE: 7.4,
     BOGO: 6.8,
@@ -179,10 +213,34 @@ export function computeRuleScore(params: {
   ) {
     score += 0.6;
   }
-  if (params.promoCodeConfidence === 'HIGH') score += 0.6;
-  else if (params.promoCodeConfidence === 'MED') score += 0.25;
+
+  // Cap promo-code boost for unknown-brand spam unless backed by strong discount or community votes
+  const hasCodeBacking =
+    params.isKnownBrand !== false ||
+    (params.discountPct !== null && params.discountPct >= 50) ||
+    (params.communityScore !== null && params.communityScore !== undefined && params.communityScore >= 15);
+  if (params.promoCodeConfidence === 'HIGH') {
+    score += hasCodeBacking ? 0.6 : 0.1;
+    if (!hasCodeBacking) score -= 0.5;
+  } else if (params.promoCodeConfidence === 'MED') {
+    score += hasCodeBacking ? 0.25 : 0.05;
+  }
+
+  // Weight Slickdeals community thumb score heavily so vetted bangers rise cleanly
+  if (params.communityScore !== null && params.communityScore !== undefined) {
+    if (params.communityScore >= 200) score += 2.4;
+    else if (params.communityScore >= 100) score += 2.0;
+    else if (params.communityScore >= 50) score += 1.5;
+    else if (params.communityScore >= 25) score += 1.0;
+    else if (params.communityScore >= 15) score += 0.4;
+    else if (params.communityScore < 5) score -= 0.6;
+  }
+
   score += Math.min(1.5, Math.max(0, params.seenCount - 1) * 0.6);
   score += params.sourceTrustDelta ?? 0;
+
+  if (params.isClickbait) score -= 1.5;
+  if (params.isSeasonal) score -= 1.2;
 
   const penalties: Partial<Record<TrapFlag, number>> = {
     EXPIRED: 5.0,
@@ -214,28 +272,30 @@ export function evaluateRawItem(
   input: RawFeedItemInput,
   watchRules: WatchRule[] = [],
 ): DealUpsertInput | null {
-  const cleanTitle = sanitizeTitle(input.rawTitle);
+  const sanitizedRawTitle = sanitizeTitle(input.rawTitle);
   const safeUrl = sanitizeUrl(input.rawUrl);
   const canonicalUrl = safeUrl ? normalizeDealUrl(safeUrl) : null;
-  if (!cleanTitle || !safeUrl || !canonicalUrl) return null;
+  if (!sanitizedRawTitle || !safeUrl || !canonicalUrl) return null;
 
-  // Reject non-deal tech news/editorial articles at ingest
-  if (isNonDealTechArticle(cleanTitle, input.feedName, input.feedCategoryHint)) {
+  if (isNonDealTechArticle(sanitizedRawTitle, input.feedName, input.feedCategoryHint)) {
     return null;
   }
 
+  const clickbaitDetected = isClickbaitHype(sanitizedRawTitle);
+  const cleanTitle = stripClickbaitPrefix(sanitizedRawTitle) || sanitizedRawTitle;
   const sanitizedSummary = sanitizeHtmlToText(input.rawSummary ?? '', 800);
   const combined = `${cleanTitle} ${sanitizedSummary}`;
+  const shippingOnly = isShippingOnlyPromo(cleanTitle);
   const codeResult = extractPromoCode(combined);
-  const prePricing = extractPricing(combined);
+  const prePricing = extractPricing(cleanTitle, undefined, sanitizedSummary);
   const lane =
     input.forcedLane ??
     classifyLane(cleanTitle, sanitizedSummary, {
       categoryHint: input.feedCategoryHint,
       discountPct: input.forcedDiscountPct ?? prePricing.discountPct,
-      hasPromoCode: codeResult.confidence === 'HIGH',
+      hasPromoCode: !shippingOnly && codeResult.confidence === 'HIGH',
     });
-  const extractedPricing = extractPricing(combined, lane);
+  const extractedPricing = extractPricing(cleanTitle, lane, sanitizedSummary);
   const salePrice = input.forcedSalePrice !== undefined ? input.forcedSalePrice : extractedPricing.salePrice;
   const origPrice = input.forcedOrigPrice !== undefined ? input.forcedOrigPrice : extractedPricing.origPrice;
   const discountPct = input.forcedDiscountPct !== undefined ? input.forcedDiscountPct : extractedPricing.discountPct;
@@ -245,9 +305,10 @@ export function evaluateRawItem(
   const subCategory =
     input.forcedSubCategory ??
     classifySubCategory(lane, cleanTitle, sanitizedSummary, merchant, input.feedCategoryHint);
-  const traps = detectTraps(combined, lane);
+  const traps = detectTraps(combined, lane, { isShippingOnly: shippingOnly });
 
   if (
+    !shippingOnly &&
     (subCategory === 'GEAR_TECH' ||
       input.feedCategoryHint === 'GEAR' ||
       /gun\.deals/i.test(input.feedName)) &&
@@ -269,6 +330,10 @@ export function evaluateRawItem(
     trustTier !== 'STANDARD'
       ? getSourceTrustScoreDelta(trustTier)
       : getSourceTrustScoreDelta(getSourceTrustTier(input.feedName));
+  const communityScore =
+    typeof input.communityScore === 'number' && Number.isFinite(input.communityScore)
+      ? Math.round(input.communityScore)
+      : null;
 
   const ruleScore = computeRuleScore({
     lane,
@@ -280,6 +345,10 @@ export function evaluateRawItem(
     seenCount: 1,
     ageHours,
     sourceTrustDelta,
+    communityScore,
+    isKnownBrand: isKnownBrand(cleanTitle, merchant),
+    isClickbait: clickbaitDetected,
+    isSeasonal: isSeasonalFiller(cleanTitle),
   });
   const { finalScore } = computeWatchAdjustedScore(
     { ruleScore, aiScore: null, cleanTitle, merchant, sanitizedSummary },
@@ -311,6 +380,7 @@ export function evaluateRawItem(
     aiScore: null,
     aiSummary: null,
     finalScore,
+    communityScore,
     seenCount: 1,
     heatScore,
     firstSeenAt: pubIso,

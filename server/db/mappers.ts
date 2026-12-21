@@ -1,4 +1,5 @@
 import type {
+  AppSettings,
   Deal,
   DealLane,
   DealSource,
@@ -8,6 +9,7 @@ import type {
   FeedStatus,
   FeedType,
   PromoConfidence,
+  QualityMode,
   TrackedTrial,
   TrapFlag,
   TrialKind,
@@ -15,7 +17,13 @@ import type {
   WatchRule,
   WatchRuleMode,
 } from '../../shared/types.js';
-import { TRAP_FLAGS } from '../../shared/types.js';
+import {
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_JUNK_BLOCKLIST,
+  JUNK_BLOCKLIST_VERSION,
+  QUALITY_MODES,
+  TRAP_FLAGS,
+} from '../../shared/types.js';
 
 export interface DealRow {
   id: string;
@@ -39,6 +47,7 @@ export interface DealRow {
   ai_score: number | null;
   ai_summary: string | null;
   final_score: number;
+  community_score?: number | null;
   seen_count: number;
   heat_score: number;
   first_seen_at: string;
@@ -146,6 +155,10 @@ export function mapDealRow(row: DealRow): Deal {
     aiScore: row.ai_score,
     aiSummary: row.ai_summary,
     finalScore: row.final_score,
+    communityScore:
+      typeof row.community_score === 'number' && Number.isFinite(row.community_score)
+        ? row.community_score
+        : null,
     seenCount: row.seen_count,
     heatScore: row.heat_score,
     firstSeenAt: row.first_seen_at,
@@ -172,7 +185,11 @@ export function mapDealSourceRow(row: DealSourceRow): DealSource {
 export function mapFeedRow(row: FeedRow): FeedConfig {
   const rawType = row.feed_type;
   const feedType: FeedType =
-    rawType === 'JSON_GAMERPOWER' || rawType === 'JSON_CHEAPSHARK' ? rawType : 'RSS';
+    rawType === 'JSON_GAMERPOWER' ||
+    rawType === 'JSON_CHEAPSHARK' ||
+    rawType === 'JSON_STEAM_SPECIALS'
+      ? rawType
+      : 'RSS';
   return {
     id: row.id,
     name: row.name,
@@ -246,4 +263,51 @@ export function computeWatchAdjustedScore(
 
   const finalScore = Math.max(0, Math.min(10, Number((base + boost).toFixed(1))));
   return { finalScore, isHardMuted };
+}
+
+export function normalizeAppSettings(saved: Partial<AppSettings>): AppSettings {
+  const qualityMode: QualityMode =
+    typeof saved.qualityMode === 'string' &&
+    (QUALITY_MODES as readonly string[]).includes(saved.qualityMode)
+      ? (saved.qualityMode as QualityMode)
+      : DEFAULT_APP_SETTINGS.qualityMode;
+
+  let junkBlocklist: string[];
+  if (Array.isArray(saved.junkBlocklist)) {
+    if ((saved.junkBlocklistVersion ?? 1) < JUNK_BLOCKLIST_VERSION) {
+      const seen = new Set(saved.junkBlocklist.map((k) => k.trim().toLowerCase()));
+      junkBlocklist = [...saved.junkBlocklist];
+      for (const term of DEFAULT_JUNK_BLOCKLIST) {
+        if (!seen.has(term.toLowerCase())) {
+          junkBlocklist.push(term);
+          seen.add(term.toLowerCase());
+        }
+      }
+    } else {
+      junkBlocklist = [...saved.junkBlocklist];
+    }
+  } else {
+    junkBlocklist = [...DEFAULT_APP_SETTINGS.junkBlocklist];
+  }
+
+  return {
+    ...DEFAULT_APP_SETTINGS,
+    ...saved,
+    hideTraps: { ...DEFAULT_APP_SETTINGS.hideTraps, ...(saved.hideTraps ?? {}) },
+    qualityMode,
+    minScore:
+      typeof saved.minScore === 'number' && Number.isFinite(saved.minScore)
+        ? saved.minScore
+        : DEFAULT_APP_SETTINGS.minScore,
+    minCommunityThumbs:
+      typeof saved.minCommunityThumbs === 'number' && Number.isFinite(saved.minCommunityThumbs)
+        ? Math.max(0, Math.round(saved.minCommunityThumbs))
+        : DEFAULT_APP_SETTINGS.minCommunityThumbs,
+    includeGameExtras: Boolean(saved.includeGameExtras ?? DEFAULT_APP_SETTINGS.includeGameExtras),
+    junkBlocklist,
+    junkBlocklistVersion: JUNK_BLOCKLIST_VERSION,
+    trinketBlocklist: Array.isArray(saved.trinketBlocklist)
+      ? [...saved.trinketBlocklist]
+      : [...DEFAULT_APP_SETTINGS.trinketBlocklist],
+  };
 }

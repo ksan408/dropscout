@@ -93,6 +93,18 @@ export function DealDetailPane({
           >
             Score {deal.finalScore.toFixed(1)}
           </span>
+          {deal.communityScore !== null && deal.communityScore !== undefined && (
+            <span
+              className="rounded px-2 py-0.5 font-mono text-xs font-semibold tabular-nums"
+              style={{
+                backgroundColor: deal.communityScore >= 25 ? 'var(--lane-freebie-bg)' : 'var(--bg-elevated)',
+                color: deal.communityScore >= 25 ? 'var(--lane-freebie-text)' : 'var(--text-secondary)',
+              }}
+              title={`Community thumb score: ${deal.communityScore}`}
+            >
+              ▲ {deal.communityScore}
+            </span>
+          )}
           {deal.seenCount >= 2 && (
             <span
               className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium tabular-nums"

@@ -6,15 +6,18 @@ import type { DealRepository } from '../db/repositoryTypes.js';
 import { enrichTopDeals } from '../engine/aiEnricher.js';
 import { findDuplicateDeal, mergeDealHit } from '../engine/deduper.js';
 import { evaluateRawItem, type RawFeedItemInput } from '../engine/rulesEngine.js';
+import { extractCommunityScore, formatHttpFailure } from './feedXml.js';
 import {
   fetchCheapSharkDeals,
   fetchGamerPowerDeals,
+  fetchSteamSpecialsDeals,
   inferFeedTypeFromUrl,
   testJsonFeed,
+  type HttpFetchError,
 } from './jsonAdapters.js';
 import { extractHostname, isAllowedFeedUrl } from './urlNormalizer.js';
 
-export const FEED_USER_AGENT = 'DropScout/1.0 (+https://dropscout.local; deal-aggregator)';
+export const FEED_USER_AGENT = 'DropScout/1.0 (+https://github.com/ksan408/dropscout)';
 const FETCH_TIMEOUT_MS = 10_000;
 const GLOBAL_CONCURRENCY = 3;
 const PER_HOST_SPACING_MS = 1_500;
@@ -48,9 +51,9 @@ function parseRetryAfterMs(res: Response, failures: number): number {
 function formatError(err: unknown): string {
   if (err instanceof Error) {
     if (err.name === 'AbortError') return 'Timed out after 10s';
-    return err.message.slice(0, 240);
+    return err.message.slice(0, 280);
   }
-  return String(err).slice(0, 240);
+  return String(err).slice(0, 280);
 }
 
 async function fetchFeedXml(
@@ -94,11 +97,12 @@ async function fetchFeedXml(
       };
     }
     if (!res.ok) {
-      const err = new Error(`HTTP ${res.status} ${res.statusText}`.trim()) as Error & {
-        statusCode?: number;
-        response?: Response;
-      };
-      err.statusCode = res.status;
+      const bodyText = await res.text().catch(() => '');
+      const diag = formatHttpFailure(res, bodyText);
+      const err = new Error(diag.message) as HttpFetchError;
+      err.statusCode = diag.statusCode;
+      err.cfMitigated = diag.cfMitigated;
+      err.bodySnippet = diag.bodySnippet;
       err.response = res;
       throw err;
     }
@@ -120,14 +124,26 @@ export async function testSingleFeed(
   feedOrUrl: string | Pick<FeedConfig, 'url' | 'feedType'>,
   fetchFn: typeof fetch = fetch,
   includeExtras = false,
-): Promise<{ ok: boolean; statusCode?: number; itemCount: number; sampleTitles: string[]; error?: string }> {
+): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  cfMitigated?: string | null;
+  bodySnippet?: string;
+  itemCount: number;
+  sampleTitles: string[];
+  error?: string;
+}> {
   const url = typeof feedOrUrl === 'string' ? feedOrUrl : feedOrUrl.url;
   const resolvedType: FeedType =
     typeof feedOrUrl === 'string'
       ? inferFeedTypeFromUrl(url)
       : feedOrUrl.feedType ?? inferFeedTypeFromUrl(url);
 
-  if (resolvedType === 'JSON_GAMERPOWER' || resolvedType === 'JSON_CHEAPSHARK') {
+  if (
+    resolvedType === 'JSON_GAMERPOWER' ||
+    resolvedType === 'JSON_CHEAPSHARK' ||
+    resolvedType === 'JSON_STEAM_SPECIALS'
+  ) {
     return testJsonFeed(resolvedType, url, fetchFn, includeExtras);
   }
 
@@ -142,10 +158,12 @@ export async function testSingleFeed(
       sampleTitles: items.slice(0, 5).map((i) => (i.title ?? '').trim()).filter(Boolean),
     };
   } catch (err) {
-    const statusCode = (err as { statusCode?: number }).statusCode;
+    const httpErr = err as HttpFetchError;
     return {
       ok: false,
-      statusCode,
+      statusCode: httpErr.statusCode,
+      cfMitigated: httpErr.cfMitigated ?? null,
+      bodySnippet: httpErr.bodySnippet,
       itemCount: 0,
       sampleTitles: [],
       error: formatError(err),
@@ -259,6 +277,11 @@ export class SyncCoordinator {
               fetchCheapSharkDeals(feed, { maxItems: 40, nowMs, fetchFn: this.fetchFn }),
             );
             rawInputs = res.items;
+          } else if (effectiveType === 'JSON_STEAM_SPECIALS') {
+            const res = await this.runWithHostPacing(feed.url, () =>
+              fetchSteamSpecialsDeals(feed, { maxItems: 40, nowMs, fetchFn: this.fetchFn }),
+            );
+            rawInputs = res.items;
           } else {
             const fetched = await this.runWithHostPacing(feed.url, () =>
               fetchFeedXml(feed.url, { etag: feed.etag, lastModified: feed.lastModified }, this.fetchFn),
@@ -278,16 +301,22 @@ export class SyncCoordinator {
             const parsed = await parser.parseString(fetched.xml);
             const items = (parsed.items ?? []).slice(0, 40);
             rawInputs = items
-              .map((item) => ({
-                feedId: feed.id,
-                feedName: feed.name,
-                feedCategoryHint: feed.categoryHint,
-                rawTitle: item.title ?? '',
-                rawSummary: item.contentSnippet ?? item.content ?? item.summary ?? '',
-                rawUrl: item.link ?? item.guid ?? '',
-                publishedAt: item.isoDate ?? item.pubDate,
-                nowMs,
-              }))
+              .map((item) => {
+                const rawObj = item as unknown as Record<string, unknown>;
+                const encoded = String(rawObj['content:encoded'] ?? '');
+                const htmlOrText = `${encoded} ${item.content ?? ''} ${item.summary ?? ''}`;
+                return {
+                  feedId: feed.id,
+                  feedName: feed.name,
+                  feedCategoryHint: feed.categoryHint,
+                  rawTitle: item.title ?? '',
+                  rawSummary: item.contentSnippet ?? item.content ?? item.summary ?? '',
+                  rawUrl: item.link ?? item.guid ?? '',
+                  publishedAt: item.isoDate ?? item.pubDate,
+                  communityScore: extractCommunityScore(htmlOrText),
+                  nowMs,
+                };
+              })
               .filter((i) => i.rawUrl && i.rawTitle);
           }
 

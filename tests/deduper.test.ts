@@ -32,6 +32,7 @@ function makeDeal(overrides: Partial<DealWithSources> = {}): DealWithSources {
     aiScore: null,
     aiSummary: null,
     finalScore: 7.0,
+    communityScore: null,
     seenCount: 1,
     heatScore: 8.5,
     firstSeenAt: '2026-12-20T17:00:00.000Z',

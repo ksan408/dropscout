@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS deals (
   ai_score REAL,
   ai_summary TEXT,
   final_score REAL NOT NULL DEFAULT 0,
+  community_score INTEGER,
   seen_count INTEGER NOT NULL DEFAULT 1,
   heat_score REAL NOT NULL DEFAULT 0,
   first_seen_at TEXT NOT NULL,

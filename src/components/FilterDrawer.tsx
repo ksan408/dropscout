@@ -14,12 +14,14 @@ interface FilterDrawerProps {
   hideTraps: HideTrapsConfig;
   qualityMode: QualityMode;
   minScore: number;
+  minCommunityThumbs: number;
   savedOnly: boolean;
   includeDismissed: boolean;
   onClose: () => void;
   onToggleTrap: (flag: TrapFlag) => void;
   onChangeQualityMode: (mode: QualityMode) => void;
   onChangeMinScore: (score: number) => void;
+  onChangeMinCommunityThumbs: (thumbs: number) => void;
   onToggleSavedOnly: () => void;
   onToggleIncludeDismissed: () => void;
   onReset: () => void;
@@ -30,12 +32,14 @@ export function FilterDrawer({
   hideTraps,
   qualityMode,
   minScore,
+  minCommunityThumbs,
   savedOnly,
   includeDismissed,
   onClose,
   onToggleTrap,
   onChangeQualityMode,
   onChangeMinScore,
+  onChangeMinCommunityThumbs,
   onToggleSavedOnly,
   onToggleIncludeDismissed,
   onReset,
@@ -84,23 +88,36 @@ export function FilterDrawer({
             <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
               Quality Filter
             </p>
-            <div className="grid grid-cols-2 gap-1.5 rounded-lg border p-1" style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}>
+            <div className="grid grid-cols-3 gap-1 rounded-lg border p-1" style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}>
               {(
                 [
+                  ['WOW', 'Wow Only'],
                   ['STRICT', 'Strict'],
                   ['ALL', 'All Deals'],
                 ] as const
               ).map(([mode, label]) => {
                 const active = qualityMode === mode;
+                const activeBg =
+                  mode === 'WOW'
+                    ? 'var(--lane-coupon-bg)'
+                    : mode === 'STRICT'
+                      ? 'var(--lane-freebie-bg)'
+                      : 'var(--bg-elevated)';
+                const activeText =
+                  mode === 'WOW'
+                    ? 'var(--lane-coupon-text)'
+                    : mode === 'STRICT'
+                      ? 'var(--lane-freebie-text)'
+                      : 'var(--text-primary)';
                 return (
                   <button
                     key={mode}
                     type="button"
                     onClick={() => onChangeQualityMode(mode)}
-                    className="min-h-[40px] rounded-md text-xs font-semibold"
+                    className="min-h-[40px] rounded-md px-1.5 text-xs font-semibold whitespace-nowrap"
                     style={{
-                      backgroundColor: active ? (mode === 'STRICT' ? 'var(--lane-freebie-bg)' : 'var(--bg-elevated)') : 'transparent',
-                      color: active ? (mode === 'STRICT' ? 'var(--lane-freebie-text)' : 'var(--text-primary)') : 'var(--text-secondary)',
+                      backgroundColor: active ? activeBg : 'transparent',
+                      color: active ? activeText : 'var(--text-secondary)',
                     }}
                   >
                     {label}
@@ -126,6 +143,27 @@ export function FilterDrawer({
                 value={minScore}
                 onChange={(e) => onChangeMinScore(Number(e.target.value))}
                 aria-label="Minimum deal score"
+                className="w-full accent-[#5F8D6A]"
+              />
+            </label>
+            <label
+              className="flex flex-col gap-2 rounded-lg border px-3 py-2.5"
+              style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-subtle)' }}
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium" style={{ color: 'var(--text-primary)' }}>Min Community Thumbs</span>
+                <span className="font-mono font-semibold tabular-nums" style={{ color: 'var(--lane-freebie-text)' }}>
+                  ▲ {minCommunityThumbs}
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                step="5"
+                value={minCommunityThumbs}
+                onChange={(e) => onChangeMinCommunityThumbs(Number(e.target.value))}
+                aria-label="Minimum community thumbs"
                 className="w-full accent-[#5F8D6A]"
               />
             </label>

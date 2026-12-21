@@ -16,6 +16,7 @@ function parseHideTrapsQuery(raw: string | undefined): Partial<HideTrapsConfig> 
     AUTO_RENEWS: false,
     MEMBERSHIP_REQUIRED: false,
     REBATE: false,
+    SHIPPING_ONLY: false,
     EXPIRED: false,
   };
   if (!trimmed || trimmed.toLowerCase() === 'none') return next;
@@ -47,6 +48,7 @@ export function createDealsRouter(repo: DealRepository): Router {
         includeDismissed: q.includeDismissed,
         hideTraps: parseHideTrapsQuery(q.hideTraps),
         minScore: q.minScore,
+        minCommunityThumbs: q.minCommunityThumbs,
         qualityMode: q.qualityMode,
         limit: q.limit,
         offset: q.offset,

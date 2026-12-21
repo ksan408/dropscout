@@ -89,6 +89,9 @@ export function fetchDeals(filter: DealQueryFilter = {}): Promise<DealsResponse>
     params.set('hideTraps', active.length > 0 ? active.join(',') : 'none');
   }
   if (filter.minScore !== undefined) params.set('minScore', String(filter.minScore));
+  if (filter.minCommunityThumbs !== undefined) {
+    params.set('minCommunityThumbs', String(filter.minCommunityThumbs));
+  }
   if (filter.qualityMode) params.set('qualityMode', filter.qualityMode);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
@@ -156,11 +159,38 @@ export function deleteFeed(id: string): Promise<{ ok: boolean }> {
 export function testFeed(id: string): Promise<{
   ok: boolean;
   statusCode?: number;
+  cfMitigated?: string | null;
+  bodySnippet?: string;
   itemCount: number;
   sampleTitles: string[];
   error?: string;
 }> {
   return requestJson(`/api/feeds/${encodeURIComponent(id)}/test`, { method: 'POST' });
+}
+
+export interface CheapSharkIngestPayloadItem {
+  title: string;
+  dealID: string;
+  storeID: string;
+  salePrice: string | number;
+  normalPrice: string | number;
+  savings: string | number;
+  isOnSale?: string | number;
+  metacriticScore?: string | number;
+  steamRatingPercent?: string | number;
+  steamRatingText?: string | null;
+  steamRatingCount?: string | number;
+  lastChange?: string | number;
+}
+
+export function ingestCheapSharkApi(body: {
+  feedId?: string;
+  deals: CheapSharkIngestPayloadItem[];
+}): Promise<{ ok: boolean; parsed: number; added: number; merged: number; feedId: string | null }> {
+  return requestJson('/api/ingest/cheapshark', {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }
 
 export function fetchTrials(

@@ -127,6 +127,11 @@ export const TRAP_META: Record<TrapFlag, { short: string; label: string; explain
     label: 'Mail-In Rebate',
     explain: 'Final price includes a post-purchase rebate card that takes weeks to arrive.',
   },
+  SHIPPING_ONLY: {
+    short: 'Ship Only',
+    label: 'Shipping-Only Promo',
+    explain: 'Only waives shipping (often with a minimum order threshold) rather than discounting an item.',
+  },
   EXPIRED: {
     short: 'Expired',
     label: 'Expired / OOS',

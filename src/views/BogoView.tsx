@@ -19,6 +19,7 @@ interface BogoViewProps {
   hideTraps: HideTrapsConfig;
   qualityMode: QualityMode;
   minScore: number;
+  minCommunityThumbs: number;
   syncTick: number;
   copiedCode: string | null;
   onCopyCode: (code: string) => void;
@@ -41,6 +42,7 @@ export function BogoView({
   hideTraps,
   qualityMode,
   minScore,
+  minCommunityThumbs,
   syncTick,
   copiedCode,
   onCopyCode,
@@ -65,6 +67,7 @@ export function BogoView({
       hideTraps,
       qualityMode,
       minScore,
+      minCommunityThumbs,
       limit: 80,
     },
     onApiStatus,

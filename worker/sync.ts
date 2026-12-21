@@ -15,12 +15,14 @@ import { enrichTopDeals } from '../server/engine/aiEnricher.js';
 import { findDuplicateDeal, mergeDealHit } from '../server/engine/deduper.js';
 import { evaluateRawItem, type RawFeedItemInput } from '../server/engine/rulesEngine.js';
 import { STARTER_FEEDS } from '../server/ingest/defaultFeeds.js';
-import { parseFeedXml } from '../server/ingest/feedXml.js';
+import { formatHttpFailure, parseFeedXml } from '../server/ingest/feedXml.js';
 import {
   fetchCheapSharkDeals,
   fetchGamerPowerDeals,
+  fetchSteamSpecialsDeals,
   inferFeedTypeFromUrl,
   testJsonFeed,
+  type HttpFetchError,
 } from '../server/ingest/jsonAdapters.js';
 import { isAllowedFeedUrl } from '../server/ingest/urlNormalizer.js';
 
@@ -36,7 +38,7 @@ export interface WorkerEnv {
   DISCORD_WEBHOOK_URL?: string;
 }
 
-const FEED_USER_AGENT = 'DropScout/1.0 (+https://dropscout.local; deal-aggregator)';
+const FEED_USER_AGENT = 'DropScout/1.0 (+https://github.com/ksan408/dropscout)';
 const FETCH_TIMEOUT_MS = 8_000;
 const WORKER_SYNC_CONCURRENCY = 4;
 const BACKOFF_MINUTES = [15, 30, 60, 120] as const;
@@ -73,9 +75,9 @@ export function getWorkerPublicAiStatus(config: AppConfig): AiStatus {
 
 function formatError(err: unknown): string {
   if (err instanceof Error) {
-    return err.name === 'AbortError' ? 'Timed out after 8s' : err.message.slice(0, 240);
+    return err.name === 'AbortError' ? 'Timed out after 8s' : err.message.slice(0, 280);
   }
-  return String(err).slice(0, 240);
+  return String(err).slice(0, 280);
 }
 
 function parseRetryAfterMs(res: Response, failures: number): number {
@@ -127,11 +129,12 @@ async function fetchXml(
       };
     }
     if (!res.ok) {
-      const err = new Error(`HTTP ${res.status} ${res.statusText}`.trim()) as Error & {
-        statusCode?: number;
-        response?: Response;
-      };
-      err.statusCode = res.status;
+      const bodyText = await res.text().catch(() => '');
+      const diag = formatHttpFailure(res, bodyText);
+      const err = new Error(diag.message) as HttpFetchError;
+      err.statusCode = diag.statusCode;
+      err.cfMitigated = diag.cfMitigated;
+      err.bodySnippet = diag.bodySnippet;
       err.response = res;
       throw err;
     }
@@ -167,7 +170,11 @@ export async function testSingleFeedWorker(
       ? inferFeedTypeFromUrl(url)
       : feedOrUrl.feedType ?? inferFeedTypeFromUrl(url);
 
-  if (resolvedType === 'JSON_GAMERPOWER' || resolvedType === 'JSON_CHEAPSHARK') {
+  if (
+    resolvedType === 'JSON_GAMERPOWER' ||
+    resolvedType === 'JSON_CHEAPSHARK' ||
+    resolvedType === 'JSON_STEAM_SPECIALS'
+  ) {
     return testJsonFeed(resolvedType, url, fetchFn, includeExtras);
   }
 
@@ -181,9 +188,12 @@ export async function testSingleFeedWorker(
       sampleTitles: items.slice(0, 5).map((i) => i.title),
     };
   } catch (err) {
+    const httpErr = err as HttpFetchError;
     return {
       ok: false,
-      statusCode: (err as { statusCode?: number }).statusCode,
+      statusCode: httpErr.statusCode,
+      cfMitigated: httpErr.cfMitigated ?? null,
+      bodySnippet: httpErr.bodySnippet,
       itemCount: 0,
       sampleTitles: [] as string[],
       error: formatError(err),
@@ -275,6 +285,9 @@ export async function syncFeedsWorker(
       } else if (effectiveType === 'JSON_CHEAPSHARK') {
         const res = await fetchCheapSharkDeals(feed, { maxItems, nowMs, fetchFn });
         rawInputs = res.items;
+      } else if (effectiveType === 'JSON_STEAM_SPECIALS') {
+        const res = await fetchSteamSpecialsDeals(feed, { maxItems, nowMs, fetchFn });
+        rawInputs = res.items;
       } else {
         const fetched = await fetchXml(feed.url, { etag: feed.etag, lastModified: feed.lastModified }, fetchFn);
         if (fetched.notModified) {
@@ -299,6 +312,7 @@ export async function syncFeedsWorker(
           rawSummary: item.summary,
           rawUrl: item.link,
           publishedAt: item.publishedAt,
+          communityScore: item.communityScore ?? null,
           nowMs,
         }));
       }

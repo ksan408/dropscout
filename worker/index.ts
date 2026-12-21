@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   AppSettingsPatchSchema,
   BackupPayloadSchema,
+  CheapSharkIngestBodySchema,
   DealPatchSchema,
   DealQuerySchema,
   FeedCreateSchema,
@@ -19,6 +20,7 @@ import { sendTestAlert } from '../server/alerts/notifier.js';
 import { D1DealRepository } from '../server/db/d1Repository.js';
 import type { ExecutionContextLike, ScheduledControllerLike } from '../server/db/d1Types.js';
 import { seedDatabase } from '../server/db/seedCore.js';
+import { ingestCheapSharkDeals } from '../server/ingest/cheapsharkIngest.js';
 import { inferFeedTypeFromUrl } from '../server/ingest/jsonAdapters.js';
 import { isAllowedFeedUrl } from '../server/ingest/urlNormalizer.js';
 import {
@@ -72,6 +74,7 @@ function parseHideTraps(raw: string | undefined): Partial<HideTrapsConfig> | und
     AUTO_RENEWS: false,
     MEMBERSHIP_REQUIRED: false,
     REBATE: false,
+    SHIPPING_ONLY: false,
     EXPIRED: false,
   };
   const trimmed = raw.trim();
@@ -123,6 +126,7 @@ export async function handleApiRequest(request: Request, env: WorkerEnv, fetchFn
           includeDismissed: q.includeDismissed,
           hideTraps: parseHideTraps(q.hideTraps),
           minScore: q.minScore,
+          minCommunityThumbs: q.minCommunityThumbs,
           qualityMode: q.qualityMode,
           limit: q.limit,
           offset: q.offset,
@@ -185,6 +189,17 @@ export async function handleApiRequest(request: Request, env: WorkerEnv, fetchFn
       if (!parsed.success) return validationError(parsed.error);
       const result = await seedDatabase(repo, { reset: parsed.data?.reset ?? false });
       return jsonResponse({ ok: true, ...result });
+    }
+
+    if (path === '/api/ingest/cheapshark' && method === 'POST') {
+      const body = await readJsonBody(request);
+      if (!body.ok) return body.response;
+      const parsed = CheapSharkIngestBodySchema.safeParse(body.data);
+      if (!parsed.success) return validationError(parsed.error);
+      const result = await ingestCheapSharkDeals(repo, parsed.data.deals, {
+        feedId: parsed.data.feedId,
+      });
+      return jsonResponse(result);
     }
 
     if (path === '/api/feeds') {

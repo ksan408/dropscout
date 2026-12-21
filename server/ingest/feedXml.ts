@@ -3,6 +3,53 @@ export interface ParsedFeedItem {
   link: string;
   summary: string;
   publishedAt?: string;
+  communityScore?: number | null;
+}
+
+export interface HttpFailureDetails {
+  message: string;
+  statusCode: number;
+  cfMitigated: string | null;
+  bodySnippet: string;
+}
+
+function stripTagsToPlainSnippet(raw: string, maxChars = 200): string {
+  const cleaned = (raw ?? '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= maxChars) return cleaned;
+  return `${cleaned.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+export function formatHttpFailure(res: Response, bodyText: string): HttpFailureDetails {
+  const cfMitigated = res.headers.get('cf-mitigated');
+  const bodySnippet = stripTagsToPlainSnippet(bodyText, 200);
+  const parts = [`HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ''}`];
+  if (cfMitigated) parts.push(`[cf-mitigated: ${cfMitigated}]`);
+  if (bodySnippet) parts.push(`— ${bodySnippet}`);
+  return {
+    message: parts.join(' ').slice(0, 280),
+    statusCode: res.status,
+    cfMitigated,
+    bodySnippet,
+  };
+}
+
+export function extractCommunityScore(rawContent: string): number | null {
+  if (!rawContent) return null;
+  const match = /\bThumb\s+Score:\s*([+-]?\d+)\b/i.exec(rawContent);
+  if (!match) return null;
+  const num = Number.parseInt(match[1], 10);
+  return Number.isFinite(num) ? num : null;
 }
 
 function unwrapCdata(raw: string): string {
@@ -85,14 +132,17 @@ export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
     const title = extractTagContent(block, 'title');
     const link = decodeBasicXmlEntities(extractRssLink(block));
     if (!title || !link) continue;
-    const summary =
-      extractTagContent(block, 'description') || extractTagContent(block, 'content:encoded');
+    const description = extractTagContent(block, 'description');
+    const contentEncoded = extractTagContent(block, 'content:encoded');
+    const summary = description || contentEncoded;
+    const communityScore =
+      extractCommunityScore(contentEncoded) ?? extractCommunityScore(description);
     const publishedAt =
       extractTagContent(block, 'pubDate') ||
       extractTagContent(block, 'dc:date') ||
       extractTagContent(block, 'published') ||
       undefined;
-    items.push({ title, link, summary, publishedAt });
+    items.push({ title, link, summary, publishedAt, communityScore });
   }
 
   if (items.length > 0) return items;
@@ -104,9 +154,10 @@ export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
     const link = decodeBasicXmlEntities(extractAtomLink(block) || extractTagContent(block, 'id'));
     if (!title || !link) continue;
     const summary = extractTagContent(block, 'summary') || extractTagContent(block, 'content');
+    const communityScore = extractCommunityScore(summary);
     const publishedAt =
       extractTagContent(block, 'published') || extractTagContent(block, 'updated') || undefined;
-    items.push({ title, link, summary, publishedAt });
+    items.push({ title, link, summary, publishedAt, communityScore });
   }
 
   return items;

@@ -25,6 +25,7 @@ import {
   triggerSeed,
   triggerSync,
 } from '../lib/api.js';
+import { syncCheapSharkFromBrowser } from '../lib/cheapsharkClient.js';
 import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_HIDE_TRAPS,
@@ -76,12 +77,12 @@ export function App() {
   const notify = useCallback((text: string, tone: ToastMessage['tone'] = 'success') => {
     setToast({ id: Date.now(), text, tone });
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 2400);
+    toastTimer.current = window.setTimeout(() => setToast(null), 2800);
   }, []);
 
   const { copiedCode, copyCode } = useCopyCode(notify);
 
-  const loadControlData = useCallback(async () => {
+  const loadControlData = useCallback(async (): Promise<FeedConfig[] | null> => {
     try {
       const [sRes, fRes, tRes, wRes] = await Promise.all([
         fetchSettings(),
@@ -96,8 +97,10 @@ export function App() {
       setExpiringSoonCount(tRes.expiringSoonCount);
       setWatchRules(wRes.rules);
       setApiUnreachable(false);
+      return fRes.feeds;
     } catch {
       setApiUnreachable(true);
+      return null;
     }
   }, [setApiUnreachable]);
 
@@ -144,8 +147,39 @@ export function App() {
       const summary = await triggerSync({ force: true });
       setLastSyncedAt(summary.syncedAt);
       setSyncTick((n) => n + 1);
-      await loadControlData();
-      notify(`Synced ${summary.feedsChecked} feeds: +${summary.added} new, ${summary.merged} merged`, summary.errors > 0 ? 'info' : 'success');
+      const latestFeeds = await loadControlData();
+
+      let extraAdded = 0;
+      let extraMerged = 0;
+      let recoveredCheapShark = false;
+
+      const blockedCheapShark = (latestFeeds ?? []).find(
+        (f) =>
+          f.enabled &&
+          (f.feedType === 'JSON_CHEAPSHARK' || f.url.toLowerCase().includes('cheapshark.com')) &&
+          Boolean(f.lastError && /\b403\b/.test(f.lastError)),
+      );
+      if (blockedCheapShark) {
+        const fallbackRes = await syncCheapSharkFromBrowser({
+          feedId: blockedCheapShark.id,
+          url: blockedCheapShark.url,
+          ignoreCooldown: false,
+        });
+        if (fallbackRes.ok && !fallbackRes.skippedCooldown) {
+          extraAdded = fallbackRes.added;
+          extraMerged = fallbackRes.merged;
+          recoveredCheapShark = true;
+          await loadControlData();
+          setSyncTick((n) => n + 1);
+        }
+      }
+
+      const remainingErrors = Math.max(0, summary.errors - (recoveredCheapShark ? 1 : 0));
+      const suffix = recoveredCheapShark ? ' (+CheapShark browser sync)' : '';
+      notify(
+        `Synced ${summary.feedsChecked} feeds: +${summary.added + extraAdded} new, ${summary.merged + extraMerged} merged${suffix}`,
+        remainingErrors > 0 ? 'info' : 'success',
+      );
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Sync failed', 'error');
     } finally {
@@ -230,6 +264,7 @@ export function App() {
               hideTraps={settings.hideTraps}
               qualityMode={settings.qualityMode}
               minScore={settings.minScore}
+              minCommunityThumbs={settings.minCommunityThumbs}
               savedOnly={savedOnly}
               includeDismissed={includeDismissed}
               syncTick={syncTick}
@@ -248,6 +283,7 @@ export function App() {
                   hideTraps: { ...DEFAULT_HIDE_TRAPS },
                   qualityMode: DEFAULT_APP_SETTINGS.qualityMode,
                   minScore: DEFAULT_APP_SETTINGS.minScore,
+                  minCommunityThumbs: DEFAULT_APP_SETTINGS.minCommunityThumbs,
                 });
               }}
               onLoadSeed={() => void handleLoadSeed()}
@@ -263,6 +299,7 @@ export function App() {
               hideTraps={settings.hideTraps}
               qualityMode={settings.qualityMode}
               minScore={settings.minScore}
+              minCommunityThumbs={settings.minCommunityThumbs}
               syncTick={syncTick}
               copiedCode={copiedCode}
               onCopyCode={copyCode}
@@ -283,6 +320,7 @@ export function App() {
               hideTraps={settings.hideTraps}
               qualityMode={settings.qualityMode}
               minScore={settings.minScore}
+              minCommunityThumbs={settings.minCommunityThumbs}
               syncTick={syncTick}
               copiedCode={copiedCode}
               onCopyCode={copyCode}
@@ -361,9 +399,38 @@ export function App() {
                   .catch(() => notify('Could not delete feed', 'error'))
               }
               onTestFeed={async (id) => {
+                const targetFeed = feeds.find((f) => f.id === id);
                 const res = await testFeed(id);
+                const isCheapShark =
+                  targetFeed &&
+                  (targetFeed.feedType === 'JSON_CHEAPSHARK' ||
+                    targetFeed.url.toLowerCase().includes('cheapshark.com'));
+                if (!res.ok && res.statusCode === 403 && isCheapShark) {
+                  const fallbackRes = await syncCheapSharkFromBrowser({
+                    feedId: targetFeed.id,
+                    url: targetFeed.url,
+                    ignoreCooldown: true,
+                  });
+                  await loadControlData();
+                  if (fallbackRes.ok) {
+                    setSyncTick((n) => n + 1);
+                    notify(
+                      `OK via browser CORS fallback — ${fallbackRes.parsed} deals (+${fallbackRes.added} new)`,
+                      'success',
+                    );
+                    return;
+                  }
+                  notify(
+                    `Server 403 & browser fallback failed: ${fallbackRes.error ?? res.error ?? 'Failed'}`,
+                    'error',
+                  );
+                  return;
+                }
                 await loadControlData();
-                notify(res.ok ? `OK — ${res.itemCount} items parsed` : `Error: ${res.error ?? 'Failed'}`, res.ok ? 'success' : 'error');
+                notify(
+                  res.ok ? `OK — ${res.itemCount} items parsed` : `Error: ${res.error ?? 'Failed'}`,
+                  res.ok ? 'success' : 'error',
+                );
               }}
               onAddWatchRule={async (data) => {
                 try {
@@ -413,6 +480,7 @@ export function App() {
         hideTraps={settings.hideTraps}
         qualityMode={settings.qualityMode}
         minScore={settings.minScore}
+        minCommunityThumbs={settings.minCommunityThumbs}
         savedOnly={savedOnly}
         includeDismissed={includeDismissed}
         onClose={() => setFilterOpen(false)}
@@ -420,10 +488,11 @@ export function App() {
         onChangeQualityMode={(mode) =>
           void updateSettings({
             qualityMode: mode,
-            minScore: mode === 'STRICT' && settings.minScore === 0 ? 6.0 : settings.minScore,
+            minScore: (mode === 'STRICT' || mode === 'WOW') && settings.minScore === 0 ? 6.0 : settings.minScore,
           })
         }
         onChangeMinScore={(score) => void updateSettings({ minScore: score })}
+        onChangeMinCommunityThumbs={(thumbs) => void updateSettings({ minCommunityThumbs: thumbs })}
         onToggleSavedOnly={() => setSavedOnly((v) => !v)}
         onToggleIncludeDismissed={() => setIncludeDismissed((v) => !v)}
         onReset={() => {
@@ -433,6 +502,7 @@ export function App() {
             hideTraps: { ...DEFAULT_HIDE_TRAPS },
             qualityMode: DEFAULT_APP_SETTINGS.qualityMode,
             minScore: DEFAULT_APP_SETTINGS.minScore,
+            minCommunityThumbs: DEFAULT_APP_SETTINGS.minCommunityThumbs,
           });
         }}
       />

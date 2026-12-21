@@ -19,6 +19,7 @@ interface FreebiesViewProps {
   hideTraps: HideTrapsConfig;
   qualityMode: QualityMode;
   minScore: number;
+  minCommunityThumbs: number;
   syncTick: number;
   copiedCode: string | null;
   onCopyCode: (code: string) => void;
@@ -34,6 +35,7 @@ export function FreebiesView({
   hideTraps,
   qualityMode,
   minScore,
+  minCommunityThumbs,
   syncTick,
   copiedCode,
   onCopyCode,
@@ -63,6 +65,7 @@ export function FreebiesView({
       hideTraps: effectiveHideTraps,
       qualityMode,
       minScore: showHardTraps ? 0 : minScore,
+      minCommunityThumbs: showHardTraps ? 0 : minCommunityThumbs,
       limit: 80,
     },
     onApiStatus,

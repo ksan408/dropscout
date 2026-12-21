@@ -24,6 +24,7 @@ export const TRAP_FLAGS = [
   'AUTO_RENEWS',
   'MEMBERSHIP_REQUIRED',
   'REBATE',
+  'SHIPPING_ONLY',
   'EXPIRED',
 ] as const;
 export type TrapFlag = (typeof TRAP_FLAGS)[number];
@@ -37,7 +38,12 @@ export const HARD_TRAP_FLAGS: readonly TrapFlag[] = [
 export const FEED_STATUSES = ['OK', 'BACKOFF', 'ERROR', 'DISABLED'] as const;
 export type FeedStatus = (typeof FEED_STATUSES)[number];
 
-export const FEED_TYPES = ['RSS', 'JSON_GAMERPOWER', 'JSON_CHEAPSHARK'] as const;
+export const FEED_TYPES = [
+  'RSS',
+  'JSON_GAMERPOWER',
+  'JSON_CHEAPSHARK',
+  'JSON_STEAM_SPECIALS',
+] as const;
 export type FeedType = (typeof FEED_TYPES)[number];
 
 export const FEED_CATEGORY_HINTS = [
@@ -51,8 +57,10 @@ export const FEED_CATEGORY_HINTS = [
 ] as const;
 export type FeedCategoryHint = (typeof FEED_CATEGORY_HINTS)[number];
 
-export const QUALITY_MODES = ['STRICT', 'ALL'] as const;
+export const QUALITY_MODES = ['WOW', 'STRICT', 'ALL'] as const;
 export type QualityMode = (typeof QUALITY_MODES)[number];
+
+export const JUNK_BLOCKLIST_VERSION = 2;
 
 export const DEFAULT_JUNK_BLOCKLIST: readonly string[] = [
   'crackers',
@@ -87,6 +95,20 @@ export const DEFAULT_JUNK_BLOCKLIST: readonly string[] = [
   'paper towels',
   'laundry detergent',
   'cat litter',
+  'body wash',
+  'shampoo',
+  'conditioner',
+  'soap',
+  'essential oil',
+  'aromatherapy',
+  'candle',
+  'candles',
+  'cranberry',
+  'sauce',
+  'holiday gift set',
+  'inflatable',
+  'christmas decoration',
+  'tape measure',
 ];
 
 export const DEFAULT_TRINKET_BLOCKLIST: readonly string[] = [
@@ -133,6 +155,7 @@ export const DEFAULT_HIDE_TRAPS: HideTrapsConfig = {
   AUTO_RENEWS: false,
   MEMBERSHIP_REQUIRED: false,
   REBATE: false,
+  SHIPPING_ONLY: true,
   EXPIRED: true,
 };
 
@@ -168,6 +191,7 @@ export interface Deal {
   aiScore: number | null;
   aiSummary: string | null;
   finalScore: number;
+  communityScore: number | null;
   seenCount: number;
   heatScore: number;
   firstSeenAt: string;
@@ -204,6 +228,7 @@ export interface DealUpsertInput {
   aiScore?: number | null;
   aiSummary?: string | null;
   finalScore: number;
+  communityScore?: number | null;
   seenCount: number;
   heatScore: number;
   firstSeenAt: string;
@@ -261,8 +286,10 @@ export interface AppSettings {
   pollEnabled: boolean;
   qualityMode: QualityMode;
   minScore: number;
+  minCommunityThumbs: number;
   includeGameExtras: boolean;
   junkBlocklist: string[];
+  junkBlocklistVersion?: number;
   trinketBlocklist: string[];
   webhookType: WebhookType;
   webhookUrl: string;
@@ -277,8 +304,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   pollEnabled: false,
   qualityMode: 'STRICT',
   minScore: 6.0,
+  minCommunityThumbs: 25,
   includeGameExtras: false,
   junkBlocklist: [...DEFAULT_JUNK_BLOCKLIST],
+  junkBlocklistVersion: JUNK_BLOCKLIST_VERSION,
   trinketBlocklist: [...DEFAULT_TRINKET_BLOCKLIST],
   webhookType: 'OFF',
   webhookUrl: '',
@@ -301,6 +330,7 @@ export interface DealQueryFilter {
   includeDismissed?: boolean;
   hideTraps?: Partial<HideTrapsConfig>;
   minScore?: number;
+  minCommunityThumbs?: number;
   qualityMode?: QualityMode;
   limit?: number;
   offset?: number;
@@ -330,15 +360,19 @@ export interface BackupPayload {
     | 'webhookUrl'
     | 'qualityMode'
     | 'minScore'
+    | 'minCommunityThumbs'
     | 'includeGameExtras'
     | 'junkBlocklist'
+    | 'junkBlocklistVersion'
     | 'trinketBlocklist'
   > & {
     webhookUrl?: string;
     qualityMode?: QualityMode;
     minScore?: number;
+    minCommunityThumbs?: number;
     includeGameExtras?: boolean;
     junkBlocklist?: string[];
+    junkBlocklistVersion?: number;
     trinketBlocklist?: string[];
   };
 }

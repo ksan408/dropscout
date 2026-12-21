@@ -1,5 +1,5 @@
 import {
-  DEFAULT_APP_SETTINGS,
+  JUNK_BLOCKLIST_VERSION,
   type AppSettings,
   type BackupPayload,
   type Deal,
@@ -23,6 +23,7 @@ import {
   mapFeedRow,
   mapTrialRow,
   mapWatchRuleRow,
+  normalizeAppSettings,
   safeJsonParse,
   type DealRow,
   type DealSourceRow,
@@ -125,6 +126,7 @@ export class D1DealRepository implements DealRepository {
       watchRules: rules,
       qualityMode: filter.qualityMode ?? settings.qualityMode,
       minScore: filter.minScore,
+      minCommunityThumbs: filter.minCommunityThumbs,
       savedOnly: filter.savedOnly,
       includeDismissed: filter.includeDismissed,
     });
@@ -191,9 +193,9 @@ export class D1DealRepository implements DealRepository {
             id, dedupe_key, canonical_url, merchant, clean_title, raw_title, sanitized_summary,
             lane, sub_category, sale_price, orig_price, discount_pct, value_label,
             promo_code, promo_code_confidence, trap_flags_json, has_hard_trap,
-            rule_score, ai_score, ai_summary, final_score, seen_count, heat_score,
+            rule_score, ai_score, ai_summary, final_score, community_score, seen_count, heat_score,
             first_seen_at, last_seen_at, expires_at, is_expired, is_saved, is_dismissed
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(dedupe_key) DO UPDATE SET
             canonical_url = excluded.canonical_url, merchant = excluded.merchant,
             clean_title = excluded.clean_title, raw_title = excluded.raw_title,
@@ -205,7 +207,9 @@ export class D1DealRepository implements DealRepository {
             trap_flags_json = excluded.trap_flags_json, has_hard_trap = excluded.has_hard_trap,
             rule_score = excluded.rule_score, ai_score = COALESCE(excluded.ai_score, deals.ai_score),
             ai_summary = COALESCE(excluded.ai_summary, deals.ai_summary),
-            final_score = excluded.final_score, seen_count = excluded.seen_count,
+            final_score = excluded.final_score,
+            community_score = COALESCE(excluded.community_score, deals.community_score),
+            seen_count = excluded.seen_count,
             heat_score = excluded.heat_score, last_seen_at = excluded.last_seen_at,
             expires_at = excluded.expires_at, is_expired = excluded.is_expired`,
         )
@@ -214,8 +218,8 @@ export class D1DealRepository implements DealRepository {
           input.sanitizedSummary, input.lane, input.subCategory, input.salePrice, input.origPrice,
           input.discountPct, input.valueLabel, input.promoCode, input.promoCodeConfidence,
           JSON.stringify(input.trapFlags), fromBool(input.hasHardTrap), input.ruleScore, aiScore,
-          aiSummary, finalScore, input.seenCount, input.heatScore, input.firstSeenAt, input.lastSeenAt,
-          input.expiresAt, fromBool(input.isExpired),
+          aiSummary, finalScore, input.communityScore ?? null, input.seenCount, input.heatScore,
+          input.firstSeenAt, input.lastSeenAt, input.expiresAt, fromBool(input.isExpired),
           fromBool(input.isSaved ?? (existing ? existing.is_saved === 1 : false)),
           fromBool(input.isDismissed ?? (existing ? existing.is_dismissed === 1 : false)),
         ),
@@ -456,23 +460,7 @@ export class D1DealRepository implements DealRepository {
 
   async getSettings(): Promise<AppSettings> {
     const saved = await this.getMetaValue<Partial<AppSettings>>('app_settings', {});
-    return {
-      ...DEFAULT_APP_SETTINGS,
-      ...saved,
-      hideTraps: { ...DEFAULT_APP_SETTINGS.hideTraps, ...(saved.hideTraps ?? {}) },
-      qualityMode: saved.qualityMode === 'ALL' ? 'ALL' : 'STRICT',
-      minScore:
-        typeof saved.minScore === 'number' && Number.isFinite(saved.minScore)
-          ? saved.minScore
-          : DEFAULT_APP_SETTINGS.minScore,
-      includeGameExtras: Boolean(saved.includeGameExtras ?? DEFAULT_APP_SETTINGS.includeGameExtras),
-      junkBlocklist: Array.isArray(saved.junkBlocklist)
-        ? saved.junkBlocklist
-        : [...DEFAULT_APP_SETTINGS.junkBlocklist],
-      trinketBlocklist: Array.isArray(saved.trinketBlocklist)
-        ? saved.trinketBlocklist
-        : [...DEFAULT_APP_SETTINGS.trinketBlocklist],
-    };
+    return normalizeAppSettings(saved);
   }
   async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
     const current = await this.getSettings();
@@ -481,6 +469,7 @@ export class D1DealRepository implements DealRepository {
       ...patch,
       hideTraps: { ...current.hideTraps, ...(patch.hideTraps ?? {}) },
       junkBlocklist: Array.isArray(patch.junkBlocklist) ? patch.junkBlocklist : current.junkBlocklist,
+      junkBlocklistVersion: JUNK_BLOCKLIST_VERSION,
       trinketBlocklist: Array.isArray(patch.trinketBlocklist)
         ? patch.trinketBlocklist
         : current.trinketBlocklist,

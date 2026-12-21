@@ -5,6 +5,7 @@ import type {
   QualityMode,
   WatchRule,
 } from '../../shared/types.js';
+import { isShippingOnlyPromo, stripShippingAndPerkPhrases } from './dealMetadata.js';
 
 export type SourceTrustTier = 'HIGH' | 'STANDARD' | 'LOW';
 
@@ -15,12 +16,13 @@ const HIGH_TRUST_IDS = new Set([
   'feed-doctor-of-credit',
   'feed-gamerpower',
   'feed-cheapshark',
+  'feed-steam-specials',
 ]);
 
 const LOW_TRUST_IDS = new Set(['feed-slickdeals-forum']);
 
 const HIGH_TRUST_NAME_RE =
-  /\b(slickdeals\s+frontpage|dealnews|9to5toys|doctor\s+of\s+credit|gamerpower|cheapshark)\b/i;
+  /\b(slickdeals\s+frontpage|dealnews|9to5toys|doctor\s+of\s+credit|gamerpower|cheapshark|steam\s+specials)\b/i;
 const LOW_TRUST_NAME_RE = /\b(hot\s+deals\s+forum|free\s*stuff\s*finder|freestufffinder)\b/i;
 
 export function getSourceTrustTier(feedIdOrName: string): SourceTrustTier {
@@ -121,6 +123,74 @@ export function isNonDealTechArticle(
   return !TECH_DEAL_SIGNAL_RE.test(title ?? '');
 }
 
+const EDITORIAL_ROUNDUP_RE =
+  /(\byesterday'?s\s+best\b|\bbest\b[^.!?;]{0,45}\bdeals?\b|\bdeals?\s+you\s+can\s+still\s+grab\b|\btop\s+(?:\d+\s+)?deals?\b|\bweekly\s+ad\b|\bround[\s-]?up\b|\bcheat\s+sheet\b|\bgift\s+guide\b|\blast[\s-]?minute\b[^.!?;]{0,45}\bdeals?\b|\bdaily\s+deals?\s*:)/i;
+
+export function isEditorialRoundup(title: string): boolean {
+  return EDITORIAL_ROUNDUP_RE.test(title ?? '');
+}
+
+const GENERIC_BANNER_RE = /(\bup\s+to\s+\d{1,3}\s*%\s*off\b|\bunder\s+\$\d+(?:\.\d{2})?\b)/i;
+const SKIP_EXACT_PRICE_BEFORE_RE =
+  /(?:under|over|orders?(?:\s+of)?|w\/|with|min(?:imum)?|spend|save|reg(?:ular)?\.?|was|msrp|list)[:\s]*$/i;
+
+function hasConcreteExactItemPrice(title: string): boolean {
+  const cleaned = stripShippingAndPerkPhrases(title ?? '');
+  for (const m of cleaned.matchAll(/\$(\d+(?:,\d{3})*(?:\.\d{1,2})?)/g)) {
+    const idx = m.index ?? 0;
+    const before = cleaned.slice(Math.max(0, idx - 18), idx);
+    const after = cleaned.slice(idx + m[0].length, idx + m[0].length + 14);
+    if (SKIP_EXACT_PRICE_BEFORE_RE.test(before)) continue;
+    if (/^\s*(?:\+?\s*orders?|off\b)/i.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
+export function isGenericPercentOrUnderBanner(title: string): boolean {
+  const source = title ?? '';
+  if (!GENERIC_BANNER_RE.test(source)) return false;
+  return !hasConcreteExactItemPrice(source);
+}
+
+const CLICKBAIT_HYPE_RE =
+  /(\*hot\*|\brun!\s*|\bhurry!\s*|\bget\s+them\s+by\s+christmas\b|\bact\s+fast!\b|\bdon'?t\s+walk\b)/i;
+const SEASONAL_FILLER_RE =
+  /\b(holiday\s+gift\s+sets?|seasonal|christmas\s+(?:candy|decorations?|wreath|ornaments?))\b/i;
+
+export function isClickbaitHype(text: string): boolean {
+  return CLICKBAIT_HYPE_RE.test(text ?? '');
+}
+
+export function stripClickbaitPrefix(title: string): string {
+  return (title ?? '')
+    .replace(/^(?:\*hot\*|hot!|run!|hurry!|alert!)\s*/i, '')
+    .trim();
+}
+
+export function isSeasonalFiller(text: string): boolean {
+  return SEASONAL_FILLER_RE.test(text ?? '');
+}
+
+const PRO_TOOL_BRAND_RE =
+  /\b(dewalt|milwaukee|makita|stanley|fatmax|klein|komelon|tajima|craftsman|tool\s+kit|combo\s+kit)\b/i;
+
+const PLURALIZABLE_PHRASES = new Set([
+  'holiday gift set',
+  'christmas decoration',
+  'essential oil',
+  'pokemon card',
+  'greeting card',
+  'photo card',
+  'action figure',
+  'coloring book',
+  'shoe rack',
+  'crate mat',
+  'polo shirt',
+  'sweatshirt',
+  'tape measure',
+]);
+
 function escapeRegExp(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -128,19 +198,22 @@ function escapeRegExp(input: string): string {
 export function buildKeywordRegex(keyword: string): RegExp {
   const normalized = keyword.trim().toLowerCase();
   if (normalized === 'chips') {
-    // Avoid false positives like "Chipotle", "microchips", "Apple M4 chip", or "chip"
     return /(?<!micro)(?<!computer\s)(?<!apple\s)(?<!m\d\s)\bchips\b(?!\s*(?:and\s+salsa|set|card))/i;
   }
   if (normalized === '10rd') {
     return /(?<!\d)10[-\s]?(?:rd|rds|round|rounds)\b/i;
+  }
+  if (PLURALIZABLE_PHRASES.has(normalized)) {
+    return new RegExp(`\\b${escapeRegExp(normalized)}s?\\b`, 'i');
   }
   return new RegExp(`\\b${escapeRegExp(normalized)}\\b`, 'i');
 }
 
 function matchesAnyKeyword(haystack: string, keywords: readonly string[]): string | null {
   for (const kw of keywords) {
-    const trimmed = kw.trim();
+    const trimmed = kw.trim().toLowerCase();
     if (!trimmed) continue;
+    if (trimmed === 'tape measure' && PRO_TOOL_BRAND_RE.test(haystack)) continue;
     if (buildKeywordRegex(trimmed).test(haystack)) {
       return trimmed;
     }
@@ -148,11 +221,23 @@ function matchesAnyKeyword(haystack: string, keywords: readonly string[]): strin
   return null;
 }
 
+const GENUINE_B1G1_RE =
+  /\b(b1g1\s+free|bogo\s+free|buy\s*(?:1|one)\s*,?\s*get\s*(?:1|one)\s*free|buy\s*(?:1|one)\s+get\s*(?:1|one)\b(?!\s*\d+%)|free\s+\$\d+\s*(?:gift\s*card|credit))\b/i;
+
+export function isGenuineB1G1OrCredit(deal: Pick<DealWithSources, 'lane' | 'subCategory' | 'cleanTitle' | 'valueLabel'>): boolean {
+  if (deal.lane !== 'BOGO') return false;
+  if (deal.subCategory === 'CREDIT') return true;
+  const text = `${deal.cleanTitle} ${deal.valueLabel}`;
+  if (/\b\d{1,2}%\s*off\s*(?:2|2nd|second)\b/i.test(text)) return false;
+  return GENUINE_B1G1_RE.test(text);
+}
+
 export interface QualityGateContext {
   settings: AppSettings;
   watchRules: WatchRule[];
   qualityMode?: QualityMode;
   minScore?: number;
+  minCommunityThumbs?: number;
   savedOnly?: boolean;
   includeDismissed?: boolean;
 }
@@ -186,14 +271,33 @@ export function evaluateQualityGate(
   });
 
   const mode = ctx.qualityMode ?? ctx.settings.qualityMode ?? 'STRICT';
+  const isStrictLike = mode === 'STRICT' || mode === 'WOW';
   const effectiveMinScore =
     ctx.minScore !== undefined
       ? ctx.minScore
-      : mode === 'STRICT'
+      : isStrictLike
         ? ctx.settings.minScore
         : 0;
+  const effectiveMinThumbs =
+    ctx.minCommunityThumbs !== undefined
+      ? ctx.minCommunityThumbs
+      : isStrictLike
+        ? (ctx.settings.minCommunityThumbs ?? 25)
+        : 0;
 
-  if (mode === 'STRICT') {
+  if (isStrictLike) {
+    if (deal.trapFlags.includes('SHIPPING_ONLY') || isShippingOnlyPromo(deal.cleanTitle)) {
+      return { keep: false, reason: 'shipping-only' };
+    }
+
+    if (isEditorialRoundup(deal.cleanTitle)) {
+      return { keep: false, reason: 'editorial-roundup' };
+    }
+
+    if (isGenericPercentOrUnderBanner(deal.cleanTitle)) {
+      return { keep: false, reason: 'generic-banner' };
+    }
+
     if (!hasBoostMatch) {
       const junkHit = matchesAnyKeyword(haystack, ctx.settings.junkBlocklist ?? []);
       if (junkHit) {
@@ -220,6 +324,16 @@ export function evaluateQualityGate(
       return { keep: false, reason: 'non-deal-tech-article' };
     }
 
+    if (
+      !hasBoostMatch &&
+      effectiveMinThumbs > 0 &&
+      deal.communityScore !== null &&
+      deal.communityScore !== undefined &&
+      deal.communityScore < effectiveMinThumbs
+    ) {
+      return { keep: false, reason: 'low-community-thumbs' };
+    }
+
     const hasHighTrustSource = deal.sources.some(
       (s) => getSourceTrustTier(s.feedId) === 'HIGH' || getSourceTrustTier(s.feedName) === 'HIGH',
     );
@@ -242,6 +356,27 @@ export function evaluateQualityGate(
       const lowTrustFloor = Math.max(effectiveMinScore, 7.0);
       if (deal.finalScore < lowTrustFloor) {
         return { keep: false, reason: 'low-trust-source-floor' };
+      }
+    }
+
+    if (mode === 'WOW' && !hasBoostMatch) {
+      const passesThumbs =
+        deal.communityScore !== null &&
+        deal.communityScore !== undefined &&
+        deal.communityScore >= Math.max(1, effectiveMinThumbs);
+      const passesTrueFreebie =
+        deal.lane === 'FREEBIE' &&
+        (deal.salePrice === 0 || deal.salePrice === null) &&
+        !deal.hasHardTrap;
+      const passesGenuineBogo = isGenuineB1G1OrCredit(deal);
+      const passesVerifiedDiscount =
+        deal.salePrice !== null &&
+        deal.salePrice > 0 &&
+        deal.discountPct !== null &&
+        deal.discountPct >= 45;
+
+      if (!passesThumbs && !passesTrueFreebie && !passesGenuineBogo && !passesVerifiedDiscount) {
+        return { keep: false, reason: 'below-wow-bar' };
       }
     }
   }

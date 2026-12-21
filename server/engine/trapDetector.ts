@@ -39,7 +39,7 @@ const TRAP_PATTERNS: ReadonlyArray<{ flag: TrapFlag; pattern: RegExp }> = [
   {
     flag: 'REBATE',
     pattern:
-      /\b(mail[\s-]?in rebate|\bmir\b|after rebate|after \$?\d+(?:\.\d{2})?\s+rebate|rebate form)\b/i,
+      /\b(mail[\s-]?in rebate|\bmir\b|after rebate|free after rebate|\$0(?:\.00)? after rebate|after \$?\d+(?:\.\d{2})?\s+rebate|rebate form)\b/i,
   },
   {
     flag: 'EXPIRED',
@@ -52,7 +52,11 @@ const EXPLICIT_AUTO_RENEW = /\b(auto[\s-]?renew(?:s|al|ing)?|renews at|billed mo
 const NO_CARD_OPT_OUT =
   /\b(no (?:credit |debit )?card(?: required| needed)?|no cc required|auto[\s-]?cancel(?:s|ed|led)?|does not auto[\s-]?renew|won'?t auto[\s-]?renew)\b/i;
 
-export function detectTraps(text: string, lane: DealLane): TrapDetectionResult {
+export function detectTraps(
+  text: string,
+  lane: DealLane,
+  opts: { isShippingOnly?: boolean } = {},
+): TrapDetectionResult {
   const source = text ?? '';
   const flags: TrapFlag[] = [];
 
@@ -60,6 +64,10 @@ export function detectTraps(text: string, lane: DealLane): TrapDetectionResult {
     if (pattern.test(source)) {
       flags.push(flag);
     }
+  }
+
+  if (opts.isShippingOnly && !flags.includes('SHIPPING_ONLY')) {
+    flags.push('SHIPPING_ONLY');
   }
 
   const shouldFlagAutoRenew =
