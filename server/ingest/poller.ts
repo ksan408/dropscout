@@ -304,14 +304,17 @@ export class SyncCoordinator {
               .map((item) => {
                 const rawObj = item as unknown as Record<string, unknown>;
                 const encoded = String(rawObj['content:encoded'] ?? '');
-                const htmlOrText = `${encoded} ${item.content ?? ''} ${item.summary ?? ''}`;
+                const origLinkRaw = String(rawObj['feedburner:origLink'] ?? '').trim();
+                const htmlOrText = [encoded, item.content ?? '', item.summary ?? ''].filter(Boolean).join('\n');
                 return {
                   feedId: feed.id,
                   feedName: feed.name,
                   feedCategoryHint: feed.categoryHint,
                   rawTitle: item.title ?? '',
                   rawSummary: item.contentSnippet ?? item.content ?? item.summary ?? '',
+                  rawHtml: htmlOrText,
                   rawUrl: item.link ?? item.guid ?? '',
+                  origLink: origLinkRaw || undefined,
                   publishedAt: item.isoDate ?? item.pubDate,
                   communityScore: extractCommunityScore(htmlOrText),
                   nowMs,

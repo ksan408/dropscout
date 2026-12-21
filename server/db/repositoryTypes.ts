@@ -9,6 +9,7 @@ import type {
   DealWithSources,
   FeedConfig,
   LaneCounts,
+  LinkStatus,
   TrackedTrial,
   TrialStatus,
   WatchRule,
@@ -61,6 +62,10 @@ export interface DealRepository {
   updateDealFlags(
     id: string,
     patch: { isSaved?: boolean; isDismissed?: boolean },
+  ): Promise<DealWithSources | null>;
+  updateDealLink(
+    id: string,
+    patch: { directUrl: string | null; linkStatus: LinkStatus; linkResolvedAt: string | null },
   ): Promise<DealWithSources | null>;
   updateDealAi(
     id: string,

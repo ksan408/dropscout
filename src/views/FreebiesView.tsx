@@ -57,7 +57,7 @@ export function FreebiesView({
     return { ...hideTraps, NEW_LINE_PORTIN: true, BILL_CREDITS: true, EXPIRED: true };
   }, [hideTraps, showHardTraps]);
 
-  const { deals, loading, reload, toggleSave, toggleDismiss } = useDeals(
+  const { deals, loading, reload, replaceDeal, toggleSave, toggleDismiss } = useDeals(
     {
       lane: 'FREEBIE',
       sort,
@@ -95,6 +95,10 @@ export function FreebiesView({
       setSelectedDeal(filtered[0]);
     }
     if (filtered.length === 0) setSelectedDeal(null);
+    else if (selectedDeal) {
+      const updated = filtered.find((d) => d.id === selectedDeal.id);
+      if (updated && updated !== selectedDeal) setSelectedDeal(updated);
+    }
   }, [filtered, isDesktop, selectedDeal]);
 
   return (
@@ -185,6 +189,7 @@ export function FreebiesView({
               onToggleSave={(d) => void toggleSave(d)}
               onToggleDismiss={(d) => void toggleDismiss(d)}
               onTrackTrial={onTrackTrial}
+              onDealUpdated={replaceDeal}
             />
           </div>
         )}
@@ -203,6 +208,7 @@ export function FreebiesView({
             setSheetOpen(false);
             onTrackTrial(d);
           }}
+          onDealUpdated={replaceDeal}
         />
       )}
     </div>

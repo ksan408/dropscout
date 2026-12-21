@@ -1,6 +1,7 @@
 import { isValidCheapSharkDealId } from '../../shared/schemas.js';
-import type { FeedConfig, FeedType } from '../../shared/types.js';
+import type { FeedConfig, FeedType, LinkStatus } from '../../shared/types.js';
 import type { RawFeedItemInput } from '../engine/rulesEngine.js';
+import { cleanMerchantUrl } from './directLinkExtractor.js';
 import { formatHttpFailure } from './feedXml.js';
 import { isAllowedFeedUrl } from './urlNormalizer.js';
 
@@ -115,6 +116,28 @@ export function parseGamerPowerPayload(
     const summaryParts = [platforms ? `Platforms: ${platforms}.` : '', desc].filter(Boolean);
     const valueLabel = worth ? `$0.00 (Reg $${worth.toFixed(2)})` : '$0.00 Free Game';
 
+    const openUrl = String(r.open_giveaway_url ?? r.open_giveaway ?? '').trim();
+    const listingUrl = String(r.gamerpower_url ?? '').trim();
+    const sourceUrl = listingUrl || openUrl || rawUrl;
+    let forcedDirectUrl: string | null = null;
+    let forcedLinkStatus: LinkStatus = 'SOURCE_ONLY';
+    if (openUrl) {
+      let isGamerPowerHop = false;
+      try {
+        const host = new URL(openUrl).hostname.toLowerCase().replace(/^www\./, '');
+        isGamerPowerHop = host === 'gamerpower.com' || host.endsWith('.gamerpower.com');
+      } catch {
+        isGamerPowerHop = false;
+      }
+      if (isGamerPowerHop && openUrl !== listingUrl) {
+        forcedDirectUrl = openUrl;
+        forcedLinkStatus = 'REDIRECT_PENDING';
+      } else if (!isGamerPowerHop) {
+        forcedDirectUrl = cleanMerchantUrl(openUrl) ?? openUrl;
+        forcedLinkStatus = 'DIRECT';
+      }
+    }
+
     items.push({
       feedId: opts.feedId,
       feedName: opts.feedName,
@@ -132,6 +155,9 @@ export function parseGamerPowerPayload(
       forcedOrigPrice: worth,
       forcedDiscountPct: 100,
       forcedValueLabel: valueLabel,
+      forcedDirectUrl,
+      forcedSourceUrl: sourceUrl,
+      forcedLinkStatus,
     });
   }
 
@@ -199,13 +225,15 @@ export function parseCheapSharkPayload(
             ? `$${safeSale.toFixed(2)} (Reg $${safeNormal.toFixed(2)})`
             : `${discountPct}% Off`;
 
+    const redirectUrl = `https://www.cheapshark.com/redirect?dealID=${encodeURIComponent(decodeURIComponent(dealId))}`;
+
     items.push({
       feedId: opts.feedId,
       feedName: opts.feedName,
       feedCategoryHint: isFree ? 'FREEBIE' : 'COUPON',
       rawTitle: `${merchant}: ${title} (${discountPct}% Off)`,
       rawSummary: ratingNotes.join(' · ') || `PC game deal on ${merchant}.`,
-      rawUrl: `https://www.cheapshark.com/redirect?dealID=${encodeURIComponent(decodeURIComponent(dealId))}`,
+      rawUrl: redirectUrl,
       publishedAt,
       nowMs: opts.nowMs,
       forcedLane: isFree ? 'FREEBIE' : 'COUPON',
@@ -215,6 +243,10 @@ export function parseCheapSharkPayload(
       forcedOrigPrice: safeNormal,
       forcedDiscountPct: discountPct,
       forcedValueLabel: valueLabel,
+      // CheapShark blocks automated redirect fetches; user browsers bounce straight to the store
+      forcedDirectUrl: redirectUrl,
+      forcedSourceUrl: redirectUrl,
+      forcedLinkStatus: 'DIRECT',
     });
   }
 
@@ -270,6 +302,8 @@ export function parseSteamSpecialsPayload(
             ? `$${salePrice.toFixed(2)} (Reg $${origPrice.toFixed(2)})`
             : `${Math.round(discountPct)}% Off`;
 
+    const steamUrl = `https://store.steampowered.com/${kind}/${id}/`;
+
     items.push({
       feedId: opts.feedId,
       feedName: opts.feedName,
@@ -286,6 +320,9 @@ export function parseSteamSpecialsPayload(
       forcedOrigPrice: origPrice,
       forcedDiscountPct: Math.min(100, Math.round(discountPct)),
       forcedValueLabel: valueLabel,
+      forcedDirectUrl: steamUrl,
+      forcedSourceUrl: steamUrl,
+      forcedLinkStatus: 'DIRECT',
     });
   }
 

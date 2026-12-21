@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { DealPatchSchema, DealQuerySchema } from '../../shared/schemas.js';
 import { TRAP_FLAGS, type HideTrapsConfig, type TrapFlag } from '../../shared/types.js';
 import type { DealRepository } from '../db/repositoryTypes.js';
+import { resolveDealLink } from '../ingest/linkResolver.js';
 import { getRouteParam, sendValidationError } from './validation.js';
 
 function parseHideTrapsQuery(raw: string | undefined): Partial<HideTrapsConfig> | undefined {
@@ -56,6 +57,15 @@ export function createDealsRouter(repo: DealRepository): Router {
       repo.getMetaValue<string | null>('last_synced_at', null),
     ]);
     res.json({ ...result, lastSyncedAt });
+  });
+
+  router.post('/:id/resolve', async (req, res) => {
+    const result = await resolveDealLink(repo, getRouteParam(req.params.id));
+    if (!result) {
+      res.status(404).json({ error: 'Deal not found' });
+      return;
+    }
+    res.json(result);
   });
 
   router.get('/:id', async (req, res) => {

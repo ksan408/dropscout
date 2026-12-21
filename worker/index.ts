@@ -22,6 +22,7 @@ import type { ExecutionContextLike, ScheduledControllerLike } from '../server/db
 import { seedDatabase } from '../server/db/seedCore.js';
 import { ingestCheapSharkDeals } from '../server/ingest/cheapsharkIngest.js';
 import { inferFeedTypeFromUrl } from '../server/ingest/jsonAdapters.js';
+import { resolveDealLink } from '../server/ingest/linkResolver.js';
 import { isAllowedFeedUrl } from '../server/ingest/urlNormalizer.js';
 import {
   buildWorkerConfig,
@@ -134,6 +135,13 @@ export async function handleApiRequest(request: Request, env: WorkerEnv, fetchFn
         repo.getMetaValue<string | null>('last_synced_at', null),
       ]);
       return jsonResponse({ ...result, lastSyncedAt });
+    }
+
+    const dealResolveMatch = /^\/api\/deals\/([^/]+)\/resolve$/.exec(path);
+    if (dealResolveMatch && method === 'POST') {
+      const id = decodeURIComponent(dealResolveMatch[1]);
+      const result = await resolveDealLink(repo, id, { fetchFn });
+      return result ? jsonResponse(result) : jsonResponse({ error: 'Deal not found' }, 404);
     }
 
     const dealMatch = /^\/api\/deals\/([^/]+)$/.exec(path);

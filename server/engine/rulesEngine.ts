@@ -3,11 +3,13 @@ import type {
   DealSubCategory,
   DealUpsertInput,
   FeedCategoryHint,
+  LinkStatus,
   PromoConfidence,
   TrapFlag,
   WatchRule,
 } from '../../shared/types.js';
 import { computeWatchAdjustedScore } from '../db/mappers.js';
+import { extractDirectLink } from '../ingest/directLinkExtractor.js';
 import { sanitizeHtmlToText, sanitizeTitle, sanitizeUrl } from '../ingest/sanitizer.js';
 import { normalizeDealUrl } from '../ingest/urlNormalizer.js';
 import { extractPromoCode } from './codeExtractor.js';
@@ -52,7 +54,9 @@ export interface RawFeedItemInput {
   feedCategoryHint?: FeedCategoryHint;
   rawTitle: string;
   rawSummary?: string;
+  rawHtml?: string;
   rawUrl: string;
+  origLink?: string;
   publishedAt?: string;
   nowMs?: number;
   communityScore?: number | null;
@@ -63,6 +67,9 @@ export interface RawFeedItemInput {
   forcedOrigPrice?: number | null;
   forcedDiscountPct?: number | null;
   forcedValueLabel?: string;
+  forcedDirectUrl?: string | null;
+  forcedSourceUrl?: string | null;
+  forcedLinkStatus?: LinkStatus;
   expiresAt?: string | null;
 }
 
@@ -302,6 +309,20 @@ export function evaluateRawItem(
   let valueLabel = input.forcedValueLabel ?? extractedPricing.valueLabel;
 
   const merchant = input.forcedMerchant || inferMerchant(cleanTitle, canonicalUrl);
+  const extractedLink =
+    input.forcedLinkStatus !== undefined
+      ? {
+          directUrl: input.forcedDirectUrl ?? null,
+          linkStatus: input.forcedLinkStatus,
+        }
+      : extractDirectLink({
+          rawHtml: input.rawHtml ?? input.rawSummary ?? '',
+          itemLink: safeUrl,
+          origLink: input.origLink,
+          merchant,
+        });
+  const sourceUrl = (input.forcedSourceUrl ? sanitizeUrl(input.forcedSourceUrl) : null) ?? safeUrl;
+
   const subCategory =
     input.forcedSubCategory ??
     classifySubCategory(lane, cleanTitle, sanitizedSummary, merchant, input.feedCategoryHint);
@@ -362,6 +383,10 @@ export function evaluateRawItem(
     id: `deal-${hash}`,
     dedupeKey: `url:${canonicalUrl}`,
     canonicalUrl,
+    directUrl: extractedLink.directUrl,
+    sourceUrl,
+    linkStatus: extractedLink.linkStatus,
+    linkResolvedAt: extractedLink.linkStatus === 'DIRECT' ? new Date(nowMs).toISOString() : null,
     merchant,
     cleanTitle,
     rawTitle: input.rawTitle.trim(),

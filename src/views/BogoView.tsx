@@ -58,7 +58,7 @@ export function BogoView({
 
   const subCat = SUB_CHIPS.find((c) => c.id === subFilter)?.apiValue;
 
-  const { deals, loading, reload, toggleSave, toggleDismiss } = useDeals(
+  const { deals, loading, reload, replaceDeal, toggleSave, toggleDismiss } = useDeals(
     {
       lane: 'BOGO',
       subCategory: subCat,
@@ -83,6 +83,10 @@ export function BogoView({
       setSelectedDeal(deals[0]);
     }
     if (deals.length === 0) setSelectedDeal(null);
+    else if (selectedDeal) {
+      const updated = deals.find((d) => d.id === selectedDeal.id);
+      if (updated && updated !== selectedDeal) setSelectedDeal(updated);
+    }
   }, [deals, isDesktop, selectedDeal]);
 
   return (
@@ -150,6 +154,7 @@ export function BogoView({
               onToggleSave={(d) => void toggleSave(d)}
               onToggleDismiss={(d) => void toggleDismiss(d)}
               onTrackTrial={onTrackTrial}
+              onDealUpdated={replaceDeal}
             />
           </div>
         )}
@@ -168,6 +173,7 @@ export function BogoView({
             setSheetOpen(false);
             onTrackTrial(d);
           }}
+          onDealUpdated={replaceDeal}
         />
       )}
     </div>

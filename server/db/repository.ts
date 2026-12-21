@@ -14,6 +14,7 @@ import {
   type DealWithSources,
   type FeedConfig,
   type LaneCounts,
+  type LinkStatus,
   type TrackedTrial,
   type TrialStatus,
   type WatchRule,
@@ -72,8 +73,22 @@ export class SqliteDealRepository implements DealRepository {
       this.db.exec("ALTER TABLE feed_configs ADD COLUMN feed_type TEXT NOT NULL DEFAULT 'RSS'");
     }
     const dealCols = this.db.prepare('PRAGMA table_info(deals)').all() as Array<{ name: string }>;
-    if (!dealCols.some((c) => c.name === 'community_score')) {
+    const dealColSet = new Set(dealCols.map((c) => c.name));
+    if (!dealColSet.has('community_score')) {
       this.db.exec('ALTER TABLE deals ADD COLUMN community_score INTEGER');
+    }
+    if (!dealColSet.has('direct_url')) {
+      this.db.exec('ALTER TABLE deals ADD COLUMN direct_url TEXT');
+    }
+    if (!dealColSet.has('source_url')) {
+      this.db.exec('ALTER TABLE deals ADD COLUMN source_url TEXT');
+      this.db.exec('UPDATE deals SET source_url = canonical_url WHERE source_url IS NULL');
+    }
+    if (!dealColSet.has('link_status')) {
+      this.db.exec("ALTER TABLE deals ADD COLUMN link_status TEXT NOT NULL DEFAULT 'UNKNOWN'");
+    }
+    if (!dealColSet.has('link_resolved_at')) {
+      this.db.exec('ALTER TABLE deals ADD COLUMN link_resolved_at TEXT');
     }
   }
 
@@ -210,16 +225,36 @@ export class SqliteDealRepository implements DealRepository {
       this.db
         .prepare(
           `INSERT INTO deals (
-            id, dedupe_key, canonical_url, merchant, clean_title, raw_title, sanitized_summary,
+            id, dedupe_key, canonical_url, direct_url, source_url, link_status, link_resolved_at,
+            merchant, clean_title, raw_title, sanitized_summary,
             lane, sub_category, sale_price, orig_price, discount_pct, value_label,
             promo_code, promo_code_confidence, trap_flags_json, has_hard_trap,
             rule_score, ai_score, ai_summary, final_score, community_score, seen_count, heat_score,
             first_seen_at, last_seen_at, expires_at, is_expired, is_saved, is_dismissed
           ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           )
           ON CONFLICT(dedupe_key) DO UPDATE SET
-            canonical_url = excluded.canonical_url, merchant = excluded.merchant,
+            canonical_url = excluded.canonical_url,
+            direct_url = CASE
+              WHEN deals.link_status = 'DIRECT' AND deals.direct_url IS NOT NULL THEN deals.direct_url
+              WHEN excluded.link_status = 'DIRECT' AND excluded.direct_url IS NOT NULL THEN excluded.direct_url
+              ELSE COALESCE(excluded.direct_url, deals.direct_url)
+            END,
+            source_url = COALESCE(deals.source_url, excluded.source_url, excluded.canonical_url),
+            link_status = CASE
+              WHEN deals.link_status = 'DIRECT' THEN 'DIRECT'
+              WHEN excluded.link_status = 'DIRECT' THEN 'DIRECT'
+              WHEN deals.link_status = 'RESOLVE_FAILED' AND excluded.link_status = 'REDIRECT_PENDING' THEN 'RESOLVE_FAILED'
+              WHEN excluded.link_status != 'UNKNOWN' THEN excluded.link_status
+              ELSE deals.link_status
+            END,
+            link_resolved_at = CASE
+              WHEN deals.link_status = 'DIRECT' AND deals.link_resolved_at IS NOT NULL THEN deals.link_resolved_at
+              WHEN excluded.link_status = 'DIRECT' AND excluded.link_resolved_at IS NOT NULL THEN excluded.link_resolved_at
+              ELSE COALESCE(deals.link_resolved_at, excluded.link_resolved_at)
+            END,
+            merchant = excluded.merchant,
             clean_title = excluded.clean_title, raw_title = excluded.raw_title,
             sanitized_summary = excluded.sanitized_summary, lane = excluded.lane,
             sub_category = excluded.sub_category, sale_price = excluded.sale_price,
@@ -236,7 +271,12 @@ export class SqliteDealRepository implements DealRepository {
             expires_at = excluded.expires_at, is_expired = excluded.is_expired`,
         )
         .run(
-          id, input.dedupeKey, input.canonicalUrl, input.merchant, input.cleanTitle, input.rawTitle,
+          id, input.dedupeKey, input.canonicalUrl,
+          input.directUrl ?? null,
+          input.sourceUrl ?? input.canonicalUrl,
+          input.linkStatus ?? 'UNKNOWN',
+          input.linkResolvedAt ?? null,
+          input.merchant, input.cleanTitle, input.rawTitle,
           input.sanitizedSummary, input.lane, input.subCategory, input.salePrice, input.origPrice,
           input.discountPct, input.valueLabel, input.promoCode, input.promoCodeConfidence,
           JSON.stringify(input.trapFlags), fromBool(input.hasHardTrap), input.ruleScore, aiScore,
@@ -274,6 +314,18 @@ export class SqliteDealRepository implements DealRepository {
     this.db
       .prepare('UPDATE deals SET is_saved = ?, is_dismissed = ? WHERE id = ?')
       .run(fromBool(patch.isSaved ?? existing.isSaved), fromBool(patch.isDismissed ?? existing.isDismissed), id);
+    return this.getDealById(id);
+  }
+
+  async updateDealLink(
+    id: string,
+    patch: { directUrl: string | null; linkStatus: LinkStatus; linkResolvedAt: string | null },
+  ): Promise<DealWithSources | null> {
+    const existing = await this.getDealById(id);
+    if (!existing) return null;
+    this.db
+      .prepare('UPDATE deals SET direct_url = ?, link_status = ?, link_resolved_at = ? WHERE id = ?')
+      .run(patch.directUrl, patch.linkStatus, patch.linkResolvedAt, id);
     return this.getDealById(id);
   }
 

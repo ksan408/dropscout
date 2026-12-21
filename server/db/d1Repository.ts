@@ -9,6 +9,7 @@ import {
   type DealWithSources,
   type FeedConfig,
   type LaneCounts,
+  type LinkStatus,
   type TrackedTrial,
   type TrialStatus,
   type WatchRule,
@@ -190,14 +191,34 @@ export class D1DealRepository implements DealRepository {
       this.db
         .prepare(
           `INSERT INTO deals (
-            id, dedupe_key, canonical_url, merchant, clean_title, raw_title, sanitized_summary,
+            id, dedupe_key, canonical_url, direct_url, source_url, link_status, link_resolved_at,
+            merchant, clean_title, raw_title, sanitized_summary,
             lane, sub_category, sale_price, orig_price, discount_pct, value_label,
             promo_code, promo_code_confidence, trap_flags_json, has_hard_trap,
             rule_score, ai_score, ai_summary, final_score, community_score, seen_count, heat_score,
             first_seen_at, last_seen_at, expires_at, is_expired, is_saved, is_dismissed
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(dedupe_key) DO UPDATE SET
-            canonical_url = excluded.canonical_url, merchant = excluded.merchant,
+            canonical_url = excluded.canonical_url,
+            direct_url = CASE
+              WHEN deals.link_status = 'DIRECT' AND deals.direct_url IS NOT NULL THEN deals.direct_url
+              WHEN excluded.link_status = 'DIRECT' AND excluded.direct_url IS NOT NULL THEN excluded.direct_url
+              ELSE COALESCE(excluded.direct_url, deals.direct_url)
+            END,
+            source_url = COALESCE(deals.source_url, excluded.source_url, excluded.canonical_url),
+            link_status = CASE
+              WHEN deals.link_status = 'DIRECT' THEN 'DIRECT'
+              WHEN excluded.link_status = 'DIRECT' THEN 'DIRECT'
+              WHEN deals.link_status = 'RESOLVE_FAILED' AND excluded.link_status = 'REDIRECT_PENDING' THEN 'RESOLVE_FAILED'
+              WHEN excluded.link_status != 'UNKNOWN' THEN excluded.link_status
+              ELSE deals.link_status
+            END,
+            link_resolved_at = CASE
+              WHEN deals.link_status = 'DIRECT' AND deals.link_resolved_at IS NOT NULL THEN deals.link_resolved_at
+              WHEN excluded.link_status = 'DIRECT' AND excluded.link_resolved_at IS NOT NULL THEN excluded.link_resolved_at
+              ELSE COALESCE(deals.link_resolved_at, excluded.link_resolved_at)
+            END,
+            merchant = excluded.merchant,
             clean_title = excluded.clean_title, raw_title = excluded.raw_title,
             sanitized_summary = excluded.sanitized_summary, lane = excluded.lane,
             sub_category = excluded.sub_category, sale_price = excluded.sale_price,
@@ -214,7 +235,12 @@ export class D1DealRepository implements DealRepository {
             expires_at = excluded.expires_at, is_expired = excluded.is_expired`,
         )
         .bind(
-          id, input.dedupeKey, input.canonicalUrl, input.merchant, input.cleanTitle, input.rawTitle,
+          id, input.dedupeKey, input.canonicalUrl,
+          input.directUrl ?? null,
+          input.sourceUrl ?? input.canonicalUrl,
+          input.linkStatus ?? 'UNKNOWN',
+          input.linkResolvedAt ?? null,
+          input.merchant, input.cleanTitle, input.rawTitle,
           input.sanitizedSummary, input.lane, input.subCategory, input.salePrice, input.origPrice,
           input.discountPct, input.valueLabel, input.promoCode, input.promoCodeConfidence,
           JSON.stringify(input.trapFlags), fromBool(input.hasHardTrap), input.ruleScore, aiScore,
@@ -256,6 +282,19 @@ export class D1DealRepository implements DealRepository {
     await this.db
       .prepare('UPDATE deals SET is_saved = ?, is_dismissed = ? WHERE id = ?')
       .bind(fromBool(patch.isSaved ?? existing.isSaved), fromBool(patch.isDismissed ?? existing.isDismissed), id)
+      .run();
+    return this.getDealById(id);
+  }
+
+  async updateDealLink(
+    id: string,
+    patch: { directUrl: string | null; linkStatus: LinkStatus; linkResolvedAt: string | null },
+  ): Promise<DealWithSources | null> {
+    const existing = await this.getDealById(id);
+    if (!existing) return null;
+    await this.db
+      .prepare('UPDATE deals SET direct_url = ?, link_status = ?, link_resolved_at = ? WHERE id = ?')
+      .bind(patch.directUrl, patch.linkStatus, patch.linkResolvedAt, id)
       .run();
     return this.getDealById(id);
   }

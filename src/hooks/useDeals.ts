@@ -117,6 +117,10 @@ export function useDeals(
     [filter.includeDismissed, loadDeals, onNotify],
   );
 
+  const replaceDeal = useCallback((updated: DealWithSources) => {
+    setDeals((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+  }, []);
+
   return {
     deals,
     total,
@@ -125,6 +129,7 @@ export function useDeals(
     loading,
     error,
     reload: loadDeals,
+    replaceDeal,
     toggleSave,
     toggleDismiss,
   };

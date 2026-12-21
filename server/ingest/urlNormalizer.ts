@@ -78,6 +78,10 @@ export function isPrivateOrLoopbackHost(rawUrl: string): boolean {
     return true;
   }
 
+  if (parsed.username || parsed.password) {
+    return true;
+  }
+
   const host = parsed.hostname.toLowerCase().replace(/^\[/, '').replace(/\]$/, '');
   if (!host) return true;
 
@@ -88,7 +92,9 @@ export function isPrivateOrLoopbackHost(rawUrl: string): boolean {
     host.endsWith('.internal') ||
     host === '0.0.0.0' ||
     host === '::' ||
-    host === '::1'
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host === '0:0:0:0:0:0:0:0'
   ) {
     return true;
   }

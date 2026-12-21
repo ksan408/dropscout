@@ -1,5 +1,10 @@
-import { Bookmark, Clock, ExternalLink, EyeOff, Flame, Timer } from 'lucide-react';
-import { formatRelativeTime, LANE_META, safeExternalUrl, sanitizeDisplayText } from '../lib/format.js';
+import { Bookmark, Clock, ExternalLink, EyeOff, Flame, MessageSquareText, Timer } from 'lucide-react';
+import {
+  formatRelativeTime,
+  getDealLinkInfo,
+  LANE_META,
+  sanitizeDisplayText,
+} from '../lib/format.js';
 import type { DealWithSources } from '../lib/types.js';
 import { PromoCodeButton } from './PromoCodeButton.js';
 import { TrapPill } from './TrapPill.js';
@@ -26,10 +31,11 @@ export function DealCard({
   onTrackTrial,
 }: DealCardProps) {
   const lane = LANE_META[deal.lane];
-  const safeHref = safeExternalUrl(deal.canonicalUrl);
+  const linkInfo = getDealLinkInfo(deal);
   const title = sanitizeDisplayText(deal.cleanTitle);
   const valueLabel = sanitizeDisplayText(deal.valueLabel);
 
+  // Synchronous promo-code copy only (never await before opening link — iOS Safari popup safety)
   const handleOpenDeal = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (deal.promoCode) {
@@ -111,10 +117,15 @@ export function DealCard({
         </span>
       </div>
 
-      {/* Merchant + title */}
+      {/* Merchant + resolved domain + title */}
       <div className="mt-2 min-w-0">
-        <p className="truncate text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
-          {sanitizeDisplayText(deal.merchant)}
+        <p className="flex items-center gap-1.5 truncate text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>
+          <span className="truncate">{sanitizeDisplayText(deal.merchant)}</span>
+          {linkInfo.isDirect && linkInfo.directDomain && (
+            <span className="shrink-0 font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
+              · {linkInfo.directDomain}
+            </span>
+          )}
         </p>
         <h3
           className="mt-0.5 text-[15px] font-semibold leading-snug break-words"
@@ -158,9 +169,9 @@ export function DealCard({
         className="mt-3 flex flex-wrap items-center gap-1.5 border-t pt-2.5"
         style={{ borderColor: 'var(--border-subtle)' }}
       >
-        {safeHref && (
+        {linkInfo.bestUrl && (
           <a
-            href={safeHref}
+            href={linkInfo.bestUrl}
             target="_blank"
             rel="noopener noreferrer"
             onClick={handleOpenDeal}
@@ -171,8 +182,27 @@ export function DealCard({
               color: lane.text,
             }}
           >
-            <span>Open Deal</span>
+            <span className="truncate">{linkInfo.primaryLabel}</span>
             <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          </a>
+        )}
+        {linkInfo.showSourceLink && linkInfo.sourceUrl && (
+          <a
+            href={linkInfo.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            aria-label="Open original deal post for comments and instructions"
+            title="Source post / comments"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors whitespace-nowrap"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <MessageSquareText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">Source</span>
           </a>
         )}
         <button

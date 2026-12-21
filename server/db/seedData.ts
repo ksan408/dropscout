@@ -104,10 +104,22 @@ export function buildSeedDeals(now = Date.now()): DealUpsertInput[] {
       const isExpired = trapFlags.includes('EXPIRED');
       const isSlickdealsFp = feeds.some(([fid]) => fid === 'feed-slickdeals-fp');
       const communityScore = isSlickdealsFp ? Math.round(ruleScore * 12) : null;
+      const primaryUrl = feeds[0][2];
+      const aggregatorSource = feeds.find(([, , url]) =>
+        /(slickdeals\.net|dealnews\.com|9to5toys\.com|hip2save\.com|doctorofcredit\.com|gun\.deals|moneysavingmom\.com)/i.test(url),
+      )?.[2] ?? primaryUrl;
+      const isPrimaryAggregator =
+        /(slickdeals\.net|dealnews\.com|9to5toys\.com|hip2save\.com|doctorofcredit\.com|gun\.deals|moneysavingmom\.com)/i.test(primaryUrl);
+      const directUrl = isPrimaryAggregator ? null : primaryUrl;
+      const linkStatus = isPrimaryAggregator ? 'SOURCE_ONLY' : 'DIRECT';
       return {
         id,
         dedupeKey: `seed:${id}`,
-        canonicalUrl: feeds[0][2],
+        canonicalUrl: primaryUrl,
+        directUrl,
+        sourceUrl: aggregatorSource,
+        linkStatus,
+        linkResolvedAt: linkStatus === 'DIRECT' ? lastSeenAt : null,
         merchant,
         cleanTitle,
         rawTitle: cleanTitle,

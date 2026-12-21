@@ -7,6 +7,7 @@ import {
   FEED_CATEGORY_HINTS,
   FEED_STATUSES,
   FEED_TYPES,
+  LINK_STATUSES,
   PROMO_CONFIDENCES,
   QUALITY_MODES,
   THEME_MODES,
@@ -36,6 +37,7 @@ export const HttpUrlSchema = z
 export const DealLaneSchema = z.enum(DEAL_LANES);
 export const DealSubCategorySchema = z.enum(DEAL_SUB_CATEGORIES);
 export const PromoConfidenceSchema = z.enum(PROMO_CONFIDENCES);
+export const LinkStatusSchema = z.enum(LINK_STATUSES);
 export const TrapFlagSchema = z.enum(TRAP_FLAGS);
 export const FeedStatusSchema = z.enum(FEED_STATUSES);
 export const FeedTypeSchema = z.enum(FEED_TYPES);
@@ -201,6 +203,10 @@ const DealWithSourcesSchema = z.object({
   id: z.string().min(1).max(120),
   dedupeKey: z.string().min(1).max(300),
   canonicalUrl: HttpUrlSchema,
+  directUrl: HttpUrlSchema.nullable().optional().transform((v) => v ?? null),
+  sourceUrl: HttpUrlSchema.nullable().optional().transform((v) => v ?? null),
+  linkStatus: LinkStatusSchema.optional().default('UNKNOWN'),
+  linkResolvedAt: z.string().max(40).nullable().optional().transform((v) => v ?? null),
   merchant: z.string().min(1).max(100),
   cleanTitle: z.string().min(1).max(300),
   rawTitle: z.string().min(1).max(400),

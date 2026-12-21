@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify';
-import type { DealLane, TrapFlag } from './types.js';
+import type { Deal, DealLane, TrapFlag } from './types.js';
 
 export function safeExternalUrl(raw: string | null | undefined): string | null {
   if (!raw) return null;
@@ -9,6 +9,63 @@ export function safeExternalUrl(raw: string | null | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+export function extractDisplayDomain(raw: string | null | undefined): string | null {
+  const safe = safeExternalUrl(raw);
+  if (!safe) return null;
+  try {
+    return new URL(safe).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return null;
+  }
+}
+
+export interface DealLinkInfo {
+  bestUrl: string | null;
+  sourceUrl: string | null;
+  isDirect: boolean;
+  directDomain: string | null;
+  showSourceLink: boolean;
+  primaryLabel: string;
+}
+
+export function getDealLinkInfo(
+  deal: Pick<Deal, 'directUrl' | 'sourceUrl' | 'canonicalUrl' | 'linkStatus' | 'merchant'>,
+): DealLinkInfo {
+  const directSafe = safeExternalUrl(deal.directUrl);
+  const sourceSafe = safeExternalUrl(deal.sourceUrl) ?? safeExternalUrl(deal.canonicalUrl);
+  const isDirect = Boolean(directSafe && deal.linkStatus === 'DIRECT');
+  const bestUrl = directSafe ?? sourceSafe;
+  const directDomain = isDirect ? extractDisplayDomain(directSafe) : null;
+  const showSourceLink = Boolean(
+    sourceSafe && bestUrl && bestUrl !== sourceSafe,
+  );
+
+  let primaryLabel = 'Open Deal';
+  if (isDirect) {
+    const cleanMerchant = (deal.merchant ?? '').trim();
+    const isGeneric =
+      !cleanMerchant ||
+      cleanMerchant.length > 16 ||
+      /^(community deal|pc game store|gamerpower|unknown|various|multiple)$/i.test(cleanMerchant);
+    if (!isGeneric) {
+      primaryLabel = `Open ${cleanMerchant}`;
+    } else if (directDomain && directDomain !== 'cheapshark.com') {
+      primaryLabel = 'Open Store';
+    } else {
+      primaryLabel = 'Open Store';
+    }
+  }
+
+  return {
+    bestUrl,
+    sourceUrl: sourceSafe,
+    isDirect,
+    directDomain,
+    showSourceLink,
+    primaryLabel,
+  };
 }
 
 export function sanitizeDisplayText(raw: string | null | undefined): string {

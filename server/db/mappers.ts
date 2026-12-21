@@ -8,6 +8,7 @@ import type {
   FeedConfig,
   FeedStatus,
   FeedType,
+  LinkStatus,
   PromoConfidence,
   QualityMode,
   TrackedTrial,
@@ -21,6 +22,7 @@ import {
   DEFAULT_APP_SETTINGS,
   DEFAULT_JUNK_BLOCKLIST,
   JUNK_BLOCKLIST_VERSION,
+  LINK_STATUSES,
   QUALITY_MODES,
   TRAP_FLAGS,
 } from '../../shared/types.js';
@@ -29,6 +31,10 @@ export interface DealRow {
   id: string;
   dedupe_key: string;
   canonical_url: string;
+  direct_url?: string | null;
+  source_url?: string | null;
+  link_status?: string | null;
+  link_resolved_at?: string | null;
   merchant: string;
   clean_title: string;
   raw_title: string;
@@ -132,11 +138,21 @@ function parseTrapFlags(raw: string): TrapFlag[] {
   return parsed.filter((item): item is TrapFlag => typeof item === 'string' && VALID_TRAPS.has(item));
 }
 
+const VALID_LINK_STATUSES = new Set<string>(LINK_STATUSES);
+
 export function mapDealRow(row: DealRow): Deal {
+  const linkStatus: LinkStatus =
+    typeof row.link_status === 'string' && VALID_LINK_STATUSES.has(row.link_status)
+      ? (row.link_status as LinkStatus)
+      : 'UNKNOWN';
   return {
     id: row.id,
     dedupeKey: row.dedupe_key,
     canonicalUrl: row.canonical_url,
+    directUrl: row.direct_url ?? null,
+    sourceUrl: row.source_url ?? row.canonical_url,
+    linkStatus,
+    linkResolvedAt: row.link_resolved_at ?? null,
     merchant: row.merchant,
     cleanTitle: row.clean_title,
     rawTitle: row.raw_title,

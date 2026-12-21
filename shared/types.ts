@@ -15,6 +15,15 @@ export type DealSubCategory = (typeof DEAL_SUB_CATEGORIES)[number];
 export const PROMO_CONFIDENCES = ['HIGH', 'MED', 'NONE'] as const;
 export type PromoConfidence = (typeof PROMO_CONFIDENCES)[number];
 
+export const LINK_STATUSES = [
+  'UNKNOWN',
+  'DIRECT',
+  'REDIRECT_PENDING',
+  'SOURCE_ONLY',
+  'RESOLVE_FAILED',
+] as const;
+export type LinkStatus = (typeof LINK_STATUSES)[number];
+
 export const TRAP_FLAGS = [
   'NEW_LINE_PORTIN',
   'BILL_CREDITS',
@@ -173,6 +182,10 @@ export interface Deal {
   id: string;
   dedupeKey: string;
   canonicalUrl: string;
+  directUrl: string | null;
+  sourceUrl: string | null;
+  linkStatus: LinkStatus;
+  linkResolvedAt: string | null;
   merchant: string;
   cleanTitle: string;
   rawTitle: string;
@@ -210,6 +223,10 @@ export interface DealUpsertInput {
   id?: string;
   dedupeKey: string;
   canonicalUrl: string;
+  directUrl?: string | null;
+  sourceUrl?: string | null;
+  linkStatus?: LinkStatus;
+  linkResolvedAt?: string | null;
   merchant: string;
   cleanTitle: string;
   rawTitle: string;

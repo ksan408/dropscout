@@ -187,10 +187,34 @@ export function mergeDealHit(
   );
   const heatScore = computeHeatScore(finalScore, seenCount, ageHours);
 
+  const linkRank = (status: DealWithSources['linkStatus'] | undefined): number => {
+    if (status === 'DIRECT') return 3;
+    if (status === 'REDIRECT_PENDING') return 2;
+    if (status === 'SOURCE_ONLY') return 1;
+    return 0;
+  };
+  const useIncomingLink =
+    (incoming.directUrl && !existing.directUrl) ||
+    (Boolean(incoming.directUrl) && linkRank(incoming.linkStatus) > linkRank(existing.linkStatus));
+  const directUrl = useIncomingLink ? (incoming.directUrl ?? null) : (existing.directUrl ?? incoming.directUrl ?? null);
+  const linkStatus = useIncomingLink
+    ? (incoming.linkStatus ?? 'UNKNOWN')
+    : existing.linkStatus !== 'UNKNOWN'
+      ? existing.linkStatus
+      : (incoming.linkStatus ?? 'UNKNOWN');
+  const linkResolvedAt = useIncomingLink
+    ? (incoming.linkResolvedAt ?? existing.linkResolvedAt ?? null)
+    : (existing.linkResolvedAt ?? incoming.linkResolvedAt ?? null);
+  const sourceUrl = existing.sourceUrl ?? incoming.sourceUrl ?? existing.canonicalUrl;
+
   return {
     id: existing.id,
     dedupeKey: existing.dedupeKey,
     canonicalUrl: existing.canonicalUrl,
+    directUrl,
+    sourceUrl,
+    linkStatus,
+    linkResolvedAt,
     merchant: existing.merchant === 'Community Deal' ? incoming.merchant : existing.merchant,
     cleanTitle: existing.cleanTitle,
     rawTitle: existing.rawTitle,

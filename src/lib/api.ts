@@ -109,6 +109,18 @@ export function patchDeal(
   });
 }
 
+export function resolveDealLinkApi(id: string): Promise<{
+  deal: DealWithSources;
+  resolved: boolean;
+  cached: boolean;
+  fallbackUrl: string;
+  error?: string;
+}> {
+  return requestJson(`/api/deals/${encodeURIComponent(id)}/resolve`, {
+    method: 'POST',
+  });
+}
+
 export function triggerSync(body: { feedId?: string; force?: boolean } = {}): Promise<SyncSummary> {
   return requestJson('/api/sync', { method: 'POST', body: JSON.stringify(body) });
 }

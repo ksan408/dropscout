@@ -60,7 +60,7 @@ export function FeedView({
   const [selectedDeal, setSelectedDeal] = useState<DealWithSources | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
 
-  const { deals, countsByLane, lastSyncedAt, loading, error, reload, toggleSave, toggleDismiss } =
+  const { deals, countsByLane, lastSyncedAt, loading, error, reload, replaceDeal, toggleSave, toggleDismiss } =
     useDeals(
       {
         lane: selectedLane === 'ALL' ? undefined : selectedLane,
@@ -175,6 +175,7 @@ export function FeedView({
               onToggleSave={(d) => void toggleSave(d)}
               onToggleDismiss={(d) => void toggleDismiss(d)}
               onTrackTrial={onTrackTrial}
+              onDealUpdated={replaceDeal}
             />
           </div>
         )}
@@ -194,6 +195,7 @@ export function FeedView({
             setMobileSheetOpen(false);
             onTrackTrial(d);
           }}
+          onDealUpdated={replaceDeal}
         />
       )}
     </div>

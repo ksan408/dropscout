@@ -2,6 +2,8 @@ export interface ParsedFeedItem {
   title: string;
   link: string;
   summary: string;
+  rawHtml?: string;
+  origLink?: string;
   publishedAt?: string;
   communityScore?: number | null;
 }
@@ -134,7 +136,9 @@ export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
     if (!title || !link) continue;
     const description = extractTagContent(block, 'description');
     const contentEncoded = extractTagContent(block, 'content:encoded');
+    const origLink = decodeBasicXmlEntities(extractTagContent(block, 'feedburner:origLink')) || undefined;
     const summary = description || contentEncoded;
+    const rawHtml = [contentEncoded, description].filter(Boolean).join('\n');
     const communityScore =
       extractCommunityScore(contentEncoded) ?? extractCommunityScore(description);
     const publishedAt =
@@ -142,7 +146,7 @@ export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
       extractTagContent(block, 'dc:date') ||
       extractTagContent(block, 'published') ||
       undefined;
-    items.push({ title, link, summary, publishedAt, communityScore });
+    items.push({ title, link, summary, rawHtml, origLink, publishedAt, communityScore });
   }
 
   if (items.length > 0) return items;
@@ -153,11 +157,15 @@ export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
     const title = extractTagContent(block, 'title');
     const link = decodeBasicXmlEntities(extractAtomLink(block) || extractTagContent(block, 'id'));
     if (!title || !link) continue;
-    const summary = extractTagContent(block, 'summary') || extractTagContent(block, 'content');
-    const communityScore = extractCommunityScore(summary);
+    const atomSummary = extractTagContent(block, 'summary');
+    const atomContent = extractTagContent(block, 'content');
+    const origLink = decodeBasicXmlEntities(extractTagContent(block, 'feedburner:origLink')) || undefined;
+    const summary = atomSummary || atomContent;
+    const rawHtml = [atomContent, atomSummary].filter(Boolean).join('\n');
+    const communityScore = extractCommunityScore(atomContent) ?? extractCommunityScore(atomSummary);
     const publishedAt =
       extractTagContent(block, 'published') || extractTagContent(block, 'updated') || undefined;
-    items.push({ title, link, summary, publishedAt, communityScore });
+    items.push({ title, link, summary, rawHtml, origLink, publishedAt, communityScore });
   }
 
   return items;

@@ -1,18 +1,21 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   AlertTriangle,
   Bookmark,
   ExternalLink,
   EyeOff,
   Flame,
+  MessageSquareText,
   Radio,
   Sparkles,
   Timer,
   X,
 } from 'lucide-react';
+import { resolveDealLinkApi } from '../lib/api.js';
 import {
   formatRawTimestamp,
   formatRelativeTime,
+  getDealLinkInfo,
   LANE_META,
   safeExternalUrl,
   sanitizeDisplayText,
@@ -20,6 +23,8 @@ import {
 } from '../lib/format.js';
 import type { DealWithSources } from '../lib/types.js';
 import { PromoCodeButton } from './PromoCodeButton.js';
+
+const RESOLVE_RETRY_COOLDOWN_MS = 24 * 3_600_000;
 
 interface DealDetailPaneProps {
   deal: DealWithSources | null;
@@ -30,6 +35,7 @@ interface DealDetailPaneProps {
   onToggleSave: (deal: DealWithSources) => void;
   onToggleDismiss: (deal: DealWithSources) => void;
   onTrackTrial: (deal: DealWithSources) => void;
+  onDealUpdated?: (deal: DealWithSources) => void;
 }
 
 export function DealDetailPane({
@@ -41,7 +47,10 @@ export function DealDetailPane({
   onToggleSave,
   onToggleDismiss,
   onTrackTrial,
+  onDealUpdated,
 }: DealDetailPaneProps) {
+  const attemptedResolveIds = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     if (variant !== 'sheet' || !deal) return;
     const prevOverflow = document.body.style.overflow;
@@ -55,6 +64,31 @@ export function DealDetailPane({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [variant, deal, onClose]);
+
+  useEffect(() => {
+    if (!deal || !onDealUpdated) return;
+    if (deal.linkStatus !== 'REDIRECT_PENDING') return;
+    if (attemptedResolveIds.current.has(deal.id)) return;
+    if (deal.linkResolvedAt) {
+      const ageMs = Date.now() - Date.parse(deal.linkResolvedAt);
+      if (Number.isFinite(ageMs) && ageMs < RESOLVE_RETRY_COOLDOWN_MS) return;
+    }
+
+    attemptedResolveIds.current.add(deal.id);
+    let cancelled = false;
+    void resolveDealLinkApi(deal.id)
+      .then((res) => {
+        if (!cancelled && res?.deal) {
+          onDealUpdated(res.deal);
+        }
+      })
+      .catch(() => {
+        // Silent background fallback — keep existing URL intact
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [deal, onDealUpdated]);
 
   if (!deal) {
     if (variant === 'sheet') return null;
@@ -72,7 +106,7 @@ export function DealDetailPane({
   }
 
   const lane = LANE_META[deal.lane];
-  const safeHref = safeExternalUrl(deal.canonicalUrl);
+  const linkInfo = getDealLinkInfo(deal);
   const summary = sanitizeDisplayText(deal.sanitizedSummary);
   const aiSummary = deal.aiSummary ? sanitizeDisplayText(deal.aiSummary) : null;
 
@@ -136,7 +170,10 @@ export function DealDetailPane({
       {/* Title & pricing */}
       <div>
         <p className="text-xs font-medium uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-          {sanitizeDisplayText(deal.merchant)} · {deal.subCategory === 'GEAR_TECH' ? 'Gear & Tech' : deal.subCategory}
+          {sanitizeDisplayText(deal.merchant)}
+          {linkInfo.isDirect && linkInfo.directDomain ? ` · ${linkInfo.directDomain}` : ''}
+          {' · '}
+          {deal.subCategory === 'GEAR_TECH' ? 'Gear & Tech' : deal.subCategory}
         </p>
         <h2 className="mt-1 text-lg font-semibold leading-snug break-words" style={{ color: 'var(--text-primary)' }}>
           {sanitizeDisplayText(deal.cleanTitle)}
@@ -265,19 +302,37 @@ export function DealDetailPane({
 
       {/* Primary actions */}
       <div className="flex flex-wrap items-center gap-2 border-t pt-3" style={{ borderColor: 'var(--border-subtle)' }}>
-        {safeHref && (
+        {linkInfo.bestUrl && (
           <a
-            href={safeHref}
+            href={linkInfo.bestUrl}
             target="_blank"
             rel="noopener noreferrer"
             onClick={() => {
               if (deal.promoCode) onCopyCode(deal.promoCode);
             }}
-            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-4 text-sm font-semibold"
+            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-4 text-sm font-semibold whitespace-nowrap"
             style={{ backgroundColor: lane.bg, borderColor: lane.color, color: lane.text }}
           >
-            <span>{deal.promoCode ? 'Copy & Open Deal' : 'Open Deal'}</span>
-            <ExternalLink className="h-4 w-4" aria-hidden="true" />
+            <span className="truncate">
+              {deal.promoCode ? `Copy & ${linkInfo.primaryLabel}` : linkInfo.primaryLabel}
+            </span>
+            <ExternalLink className="h-4 w-4 shrink-0" aria-hidden="true" />
+          </a>
+        )}
+        {linkInfo.showSourceLink && linkInfo.sourceUrl && (
+          <a
+            href={linkInfo.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold whitespace-nowrap"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border-subtle)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <MessageSquareText className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>Source</span>
           </a>
         )}
         <button
