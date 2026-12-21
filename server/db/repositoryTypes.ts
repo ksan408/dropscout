@@ -25,6 +25,7 @@ export interface CreateFeedInput {
   name: string;
   url: string;
   categoryHint: FeedConfig['categoryHint'];
+  feedType?: FeedConfig['feedType'];
   pollIntervalMin: number;
   enabled: boolean;
 }

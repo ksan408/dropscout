@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { formatRelativeTime } from '../lib/format.js';
-import type { FeedCategoryHint, FeedConfig } from '../lib/types.js';
+import type { FeedCategoryHint, FeedConfig, FeedType } from '../lib/types.js';
 
 interface WatchFeedsSectionProps {
   feeds: FeedConfig[];
@@ -9,7 +9,13 @@ interface WatchFeedsSectionProps {
   syncing: boolean;
   onSyncNow: () => void;
   onTogglePoll: () => void;
-  onAddFeed: (data: { name: string; url: string; categoryHint: FeedCategoryHint; pollIntervalMin: number }) => Promise<void>;
+  onAddFeed: (data: {
+    name: string;
+    url: string;
+    categoryHint: FeedCategoryHint;
+    feedType?: FeedType;
+    pollIntervalMin: number;
+  }) => Promise<void>;
   onToggleFeed: (feed: FeedConfig) => void;
   onDeleteFeed: (id: string) => void;
   onTestFeed: (id: string) => Promise<void>;
@@ -29,6 +35,7 @@ export function WatchFeedsSection({
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [hint, setHint] = useState<FeedCategoryHint>('ALL');
+  const [feedType, setFeedType] = useState<FeedType>('RSS');
   const [interval, setIntervalMin] = useState('30');
   const [testingId, setTestingId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -42,10 +49,12 @@ export function WatchFeedsSection({
         name: name.trim(),
         url: url.trim(),
         categoryHint: hint,
+        feedType,
         pollIntervalMin: Math.max(5, Math.min(1440, Number(interval) || 30)),
       });
       setName('');
       setUrl('');
+      setFeedType('RSS');
     } finally {
       setAdding(false);
     }
@@ -59,7 +68,7 @@ export function WatchFeedsSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-            RSS / Atom Sources &amp; Feed Health
+            RSS / Atom &amp; JSON Sources
           </h2>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             Public http/https feeds only (private LAN/loopback IPs blocked).
@@ -101,6 +110,7 @@ export function WatchFeedsSection({
                 : feed.status === 'ERROR'
                   ? 'var(--trap-bg)'
                   : 'var(--bg-elevated)';
+          const isJson = feed.feedType && feed.feedType !== 'RSS';
           return (
             <li
               key={feed.id}
@@ -108,7 +118,7 @@ export function WatchFeedsSection({
               style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)' }}
             >
               <div className="min-w-0 space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
                     {feed.name}
                   </span>
@@ -117,6 +127,20 @@ export function WatchFeedsSection({
                     style={{ backgroundColor: statusBg, color: statusColor }}
                   >
                     {feed.status}
+                  </span>
+                  {isJson && (
+                    <span
+                      className="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                      style={{ backgroundColor: 'var(--lane-bogo-bg)', color: 'var(--lane-bogo-text)' }}
+                    >
+                      JSON
+                    </span>
+                  )}
+                  <span
+                    className="rounded px-1.5 py-0.5 font-mono text-[10px] uppercase"
+                    style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                  >
+                    {feed.categoryHint}
                   </span>
                   <span className="font-mono text-[11px] tabular-nums" style={{ color: 'var(--text-muted)' }}>
                     {feed.pollIntervalMin}m · {feed.lastItemCount} items · {formatRelativeTime(feed.lastOkAt)}
@@ -195,6 +219,19 @@ export function WatchFeedsSection({
           <option value="BOGO">BOGO</option>
           <option value="COUPON">Coupons</option>
           <option value="TRIAL">Trials</option>
+          <option value="GEAR">Gear / Ammo</option>
+          <option value="TECH">Tech / PC</option>
+        </select>
+        <select
+          value={feedType}
+          onChange={(e) => setFeedType(e.target.value as FeedType)}
+          aria-label="Feed type"
+          className="min-h-[44px] rounded-lg border px-2 text-xs sm:col-span-1"
+          style={{ backgroundColor: 'var(--bg-canvas)', borderColor: 'var(--border-subtle)', color: 'var(--text-primary)' }}
+        >
+          <option value="RSS">RSS</option>
+          <option value="JSON_GAMERPOWER">GP</option>
+          <option value="JSON_CHEAPSHARK">CS</option>
         </select>
         <input
           type="number"
@@ -209,11 +246,11 @@ export function WatchFeedsSection({
         <button
           type="submit"
           disabled={adding}
-          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border px-3 text-xs font-semibold sm:col-span-2"
+          className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border px-3 text-xs font-semibold sm:col-span-1"
           style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border-strong)', color: 'var(--text-primary)' }}
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
-          <span>Add</span>
+          <span className="sm:sr-only">Add</span>
         </button>
       </form>
     </section>

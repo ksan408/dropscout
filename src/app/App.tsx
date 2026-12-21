@@ -228,6 +228,8 @@ export function App() {
               sort={settings.defaultSort}
               onChangeSort={(s) => void updateSettings({ defaultSort: s })}
               hideTraps={settings.hideTraps}
+              qualityMode={settings.qualityMode}
+              minScore={settings.minScore}
               savedOnly={savedOnly}
               includeDismissed={includeDismissed}
               syncTick={syncTick}
@@ -242,7 +244,11 @@ export function App() {
                 setSearchQuery('');
                 setSavedOnly(false);
                 setIncludeDismissed(false);
-                void updateSettings({ hideTraps: { ...DEFAULT_HIDE_TRAPS } });
+                void updateSettings({
+                  hideTraps: { ...DEFAULT_HIDE_TRAPS },
+                  qualityMode: DEFAULT_APP_SETTINGS.qualityMode,
+                  minScore: DEFAULT_APP_SETTINGS.minScore,
+                });
               }}
               onLoadSeed={() => void handleLoadSeed()}
               onApiStatus={setApiUnreachable}
@@ -255,6 +261,8 @@ export function App() {
               searchQuery={searchQuery}
               sort={settings.defaultSort}
               hideTraps={settings.hideTraps}
+              qualityMode={settings.qualityMode}
+              minScore={settings.minScore}
               syncTick={syncTick}
               copiedCode={copiedCode}
               onCopyCode={copyCode}
@@ -273,6 +281,8 @@ export function App() {
               searchQuery={searchQuery}
               sort={settings.defaultSort}
               hideTraps={settings.hideTraps}
+              qualityMode={settings.qualityMode}
+              minScore={settings.minScore}
               syncTick={syncTick}
               copiedCode={copiedCode}
               onCopyCode={copyCode}
@@ -352,6 +362,7 @@ export function App() {
               }
               onTestFeed={async (id) => {
                 const res = await testFeed(id);
+                await loadControlData();
                 notify(res.ok ? `OK — ${res.itemCount} items parsed` : `Error: ${res.error ?? 'Failed'}`, res.ok ? 'success' : 'error');
               }}
               onAddWatchRule={async (data) => {
@@ -400,16 +411,29 @@ export function App() {
       <FilterDrawer
         open={filterOpen}
         hideTraps={settings.hideTraps}
+        qualityMode={settings.qualityMode}
+        minScore={settings.minScore}
         savedOnly={savedOnly}
         includeDismissed={includeDismissed}
         onClose={() => setFilterOpen(false)}
         onToggleTrap={toggleTrap}
+        onChangeQualityMode={(mode) =>
+          void updateSettings({
+            qualityMode: mode,
+            minScore: mode === 'STRICT' && settings.minScore === 0 ? 6.0 : settings.minScore,
+          })
+        }
+        onChangeMinScore={(score) => void updateSettings({ minScore: score })}
         onToggleSavedOnly={() => setSavedOnly((v) => !v)}
         onToggleIncludeDismissed={() => setIncludeDismissed((v) => !v)}
         onReset={() => {
           setSavedOnly(false);
           setIncludeDismissed(false);
-          void updateSettings({ hideTraps: { ...DEFAULT_HIDE_TRAPS } });
+          void updateSettings({
+            hideTraps: { ...DEFAULT_HIDE_TRAPS },
+            qualityMode: DEFAULT_APP_SETTINGS.qualityMode,
+            minScore: DEFAULT_APP_SETTINGS.minScore,
+          });
         }}
       />
 

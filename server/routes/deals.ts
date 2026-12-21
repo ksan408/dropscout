@@ -46,6 +46,8 @@ export function createDealsRouter(repo: DealRepository): Router {
         savedOnly: q.savedOnly,
         includeDismissed: q.includeDismissed,
         hideTraps: parseHideTrapsQuery(q.hideTraps),
+        minScore: q.minScore,
+        qualityMode: q.qualityMode,
         limit: q.limit,
         offset: q.offset,
       }),

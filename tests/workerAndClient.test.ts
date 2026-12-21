@@ -13,8 +13,10 @@ import { runScheduledSync } from '../worker/sync.js';
 
 function createSqliteD1Shim(): { db: D1DatabaseLike; close: () => void } {
   const sqlite = new Database(':memory:');
-  const migrationSql = fs.readFileSync(path.resolve(process.cwd(), 'migrations', '0001_init.sql'), 'utf8');
-  sqlite.exec(migrationSql);
+  const migDir = path.resolve(process.cwd(), 'migrations');
+  for (const file of fs.readdirSync(migDir).filter((f) => f.endsWith('.sql')).sort()) {
+    sqlite.exec(fs.readFileSync(path.join(migDir, file), 'utf8'));
+  }
 
   const makeStmt = (sql: string, args: unknown[] = []): D1PreparedStatementLike => ({
     bind(...values: unknown[]) {
@@ -195,13 +197,30 @@ describe('Cloudflare Worker + D1DealRepository + Cron isolation', () => {
 
       // Cron scheduled sync ingests a lightweight mocked RSS feed into D1
       const repo = new D1DealRepository(shim.db);
-      const mockRssFetch = vi.fn(async () =>
-        new Response(
+      const mockFeedFetch = vi.fn(async (input: string | URL | Request) => {
+        const u = String(input);
+        if (u.includes('gamerpower.com')) {
+          return new Response(
+            JSON.stringify([
+              { id: 101, title: 'Indie Strategy (Steam) Giveaway', worth: '$14.99', type: 'Game', status: 'Active', platforms: 'PC, Steam', open_giveaway_url: 'https://www.gamerpower.com/open/indie-101' },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (u.includes('cheapshark.com')) {
+          return new Response(
+            JSON.stringify([
+              { title: 'Celeste', dealID: 'celeste-1', storeID: '1', salePrice: '4.99', normalPrice: '19.99', isOnSale: '1', savings: '75.0', steamRatingCount: '80000', metacriticScore: '88' },
+            ]),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(
           `<?xml version="1.0"?><rss version="2.0"><channel><item><title>Steam: Free Indie Puzzle Game 100% Off</title><link>https://store.steampowered.com/app/55555</link><description>Free to keep today</description><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`,
           { status: 200, headers: { 'Content-Type': 'application/rss+xml' } },
-        ),
-      );
-      const summary = await runScheduledSync(repo, env, mockRssFetch as unknown as typeof fetch);
+        );
+      });
+      const summary = await runScheduledSync(repo, env, mockFeedFetch as unknown as typeof fetch);
       expect(summary.feedsChecked).toBe(2);
       expect(summary.added).toBeGreaterThanOrEqual(1);
     } finally {

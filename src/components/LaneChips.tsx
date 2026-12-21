@@ -1,4 +1,4 @@
-import { ArrowUpDown } from 'lucide-react';
+import { ArrowUpDown, Cpu } from 'lucide-react';
 import type { DealLane, DealSort, LaneCounts } from '../lib/types.js';
 
 interface LaneChipsProps {
@@ -7,6 +7,8 @@ interface LaneChipsProps {
   sort: DealSort;
   onChangeSort: (sort: DealSort) => void;
   countsByLane: LaneCounts;
+  gearTechOnly?: boolean;
+  onToggleGearTech?: () => void;
 }
 
 const CHIPS: Array<{ id: DealLane | 'ALL'; label: string }> = [
@@ -23,6 +25,8 @@ export function LaneChips({
   sort,
   onChangeSort,
   countsByLane,
+  gearTechOnly = false,
+  onToggleGearTech,
 }: LaneChipsProps) {
   return (
     <div
@@ -62,6 +66,23 @@ export function LaneChips({
               </button>
             );
           })}
+          {onToggleGearTech && (
+            <button
+              type="button"
+              id="chip-gear-tech"
+              aria-pressed={gearTechOnly}
+              onClick={onToggleGearTech}
+              className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap"
+              style={{
+                backgroundColor: gearTechOnly ? 'var(--lane-bogo-bg)' : 'transparent',
+                borderColor: gearTechOnly ? 'var(--lane-bogo)' : 'var(--border-subtle)',
+                color: gearTechOnly ? 'var(--lane-bogo-text)' : 'var(--text-secondary)',
+              }}
+            >
+              <Cpu className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Gear &amp; Tech</span>
+            </button>
+          )}
         </div>
 
         <label

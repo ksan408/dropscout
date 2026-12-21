@@ -10,12 +10,15 @@ import type {
   DealSubCategory,
   DealWithSources,
   HideTrapsConfig,
+  QualityMode,
 } from '../lib/types.js';
 
 interface BogoViewProps {
   searchQuery: string;
   sort: DealSort;
   hideTraps: HideTrapsConfig;
+  qualityMode: QualityMode;
+  minScore: number;
   syncTick: number;
   copiedCode: string | null;
   onCopyCode: (code: string) => void;
@@ -36,6 +39,8 @@ export function BogoView({
   searchQuery,
   sort,
   hideTraps,
+  qualityMode,
+  minScore,
   syncTick,
   copiedCode,
   onCopyCode,
@@ -58,6 +63,8 @@ export function BogoView({
       sort,
       q: searchQuery || undefined,
       hideTraps,
+      qualityMode,
+      minScore,
       limit: 80,
     },
     onApiStatus,

@@ -6,6 +6,7 @@ import type {
   FeedCategoryHint,
   FeedConfig,
   FeedStatus,
+  FeedType,
   PromoConfidence,
   TrackedTrial,
   TrapFlag,
@@ -63,6 +64,7 @@ export interface FeedRow {
   name: string;
   url: string;
   category_hint: string;
+  feed_type?: string;
   enabled: number;
   poll_interval_min: number;
   etag: string | null;
@@ -168,11 +170,15 @@ export function mapDealSourceRow(row: DealSourceRow): DealSource {
 }
 
 export function mapFeedRow(row: FeedRow): FeedConfig {
+  const rawType = row.feed_type;
+  const feedType: FeedType =
+    rawType === 'JSON_GAMERPOWER' || rawType === 'JSON_CHEAPSHARK' ? rawType : 'RSS';
   return {
     id: row.id,
     name: row.name,
     url: row.url,
     categoryHint: row.category_hint as FeedCategoryHint,
+    feedType,
     enabled: toBool(row.enabled),
     pollIntervalMin: row.poll_interval_min,
     etag: row.etag,

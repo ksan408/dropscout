@@ -18,6 +18,7 @@ import {
   type TrialStatus,
   type WatchRule,
 } from '../../shared/types.js';
+import { filterDealsByQuality } from '../engine/qualityGate.js';
 import {
   computeWatchAdjustedScore,
   fromBool,
@@ -65,6 +66,10 @@ export class SqliteDealRepository implements DealRepository {
     this.db.pragma('foreign_keys = ON');
     const schemaSql = fs.readFileSync(resolveSchemaPath(), 'utf8');
     this.db.exec(schemaSql);
+    const cols = this.db.prepare('PRAGMA table_info(feed_configs)').all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'feed_type')) {
+      this.db.exec("ALTER TABLE feed_configs ADD COLUMN feed_type TEXT NOT NULL DEFAULT 'RSS'");
+    }
   }
 
   private attachSources(rows: DealRow[]): DealWithSources[] {
@@ -94,19 +99,11 @@ export class SqliteDealRepository implements DealRepository {
   async listDeals(filter: DealQueryFilter = {}): Promise<DealListResult> {
     const settings = await this.getSettings();
     const rules = this.getRulesSync();
-    const muteKeywords = rules
-      .filter((r) => r.mode === 'HARD_MUTE')
-      .map((r) => r.keyword.trim().toLowerCase())
-      .filter(Boolean);
 
     const conditions: string[] = [];
     const params: unknown[] = [];
     if (!filter.includeDismissed) conditions.push('is_dismissed = 0');
     if (filter.savedOnly) conditions.push('is_saved = 1');
-    if (filter.lane) {
-      conditions.push('lane = ?');
-      params.push(filter.lane);
-    }
     if (filter.subCategory) {
       conditions.push('sub_category = ?');
       params.push(filter.subCategory);
@@ -114,7 +111,7 @@ export class SqliteDealRepository implements DealRepository {
     if (filter.q?.trim()) {
       const like = `%${filter.q.trim().toLowerCase()}%`;
       conditions.push(
-        '(LOWER(clean_title) LIKE ? OR LOWER(merchant) LIKE ? OR LOWER(COALESCE(promo_code, \'\')) LIKE ?)',
+        "(LOWER(clean_title) LIKE ? OR LOWER(merchant) LIKE ? OR LOWER(COALESCE(promo_code, '')) LIKE ?)",
       );
       params.push(like, like, like);
     }
@@ -128,13 +125,6 @@ export class SqliteDealRepository implements DealRepository {
       conditions.push('trap_flags_json NOT LIKE ?');
       params.push(`%"${flag}"%`);
     }
-    for (const kw of muteKeywords) {
-      conditions.push(
-        '(LOWER(clean_title) NOT LIKE ? AND LOWER(merchant) NOT LIKE ? AND LOWER(sanitized_summary) NOT LIKE ?)',
-      );
-      const pattern = `%${kw}%`;
-      params.push(pattern, pattern, pattern);
-    }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const orderMap: Record<string, string> = {
@@ -147,14 +137,33 @@ export class SqliteDealRepository implements DealRepository {
     const limit = Math.max(1, Math.min(200, filter.limit ?? 60));
     const offset = Math.max(0, filter.offset ?? 0);
 
-    const countRow = this.db
-      .prepare(`SELECT COUNT(*) as total FROM deals ${where}`)
-      .get(...params) as { total: number };
     const rows = this.db
-      .prepare(`SELECT * FROM deals ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`)
-      .all(...params, limit, offset) as DealRow[];
-    const countsByLane = await this.getCountsByLane(filter.includeDismissed);
-    return { deals: this.attachSources(rows), total: countRow.total, countsByLane };
+      .prepare(`SELECT * FROM deals ${where} ORDER BY ${orderBy} LIMIT 500`)
+      .all(...params) as DealRow[];
+    const qualityFiltered = filterDealsByQuality(this.attachSources(rows), {
+      settings,
+      watchRules: rules,
+      qualityMode: filter.qualityMode ?? settings.qualityMode,
+      minScore: filter.minScore,
+      savedOnly: filter.savedOnly,
+      includeDismissed: filter.includeDismissed,
+    });
+
+    const countsByLane = emptyLaneCounts();
+    for (const d of qualityFiltered) {
+      if (d.lane in countsByLane) countsByLane[d.lane] += 1;
+      countsByLane.ALL += 1;
+    }
+
+    const laneFiltered = filter.lane
+      ? qualityFiltered.filter((d) => d.lane === filter.lane)
+      : qualityFiltered;
+
+    return {
+      deals: laneFiltered.slice(offset, offset + limit),
+      total: laneFiltered.length,
+      countsByLane,
+    };
   }
 
   async getDealById(id: string): Promise<DealWithSources | null> {
@@ -319,8 +328,8 @@ export class SqliteDealRepository implements DealRepository {
   async createFeed(input: CreateFeedInput): Promise<FeedConfig> {
     const id = input.id ?? crypto.randomUUID();
     this.db
-      .prepare('INSERT INTO feed_configs (id, name, url, category_hint, enabled, poll_interval_min, status) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, input.name, input.url, input.categoryHint, fromBool(input.enabled), input.pollIntervalMin, input.enabled ? 'OK' : 'DISABLED');
+      .prepare('INSERT INTO feed_configs (id, name, url, category_hint, feed_type, enabled, poll_interval_min, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, input.name, input.url, input.categoryHint, input.feedType ?? 'RSS', fromBool(input.enabled), input.pollIntervalMin, input.enabled ? 'OK' : 'DISABLED');
     return (await this.getFeedById(id))!;
   }
   async updateFeed(id: string, patch: Partial<Omit<FeedConfig, 'id'>>): Promise<FeedConfig | null> {
@@ -328,8 +337,8 @@ export class SqliteDealRepository implements DealRepository {
     if (!existing) return null;
     const m: FeedConfig = { ...existing, ...patch };
     this.db
-      .prepare(`UPDATE feed_configs SET name=?, url=?, category_hint=?, enabled=?, poll_interval_min=?, etag=?, last_modified=?, last_ok_at=?, last_error=?, status=?, consecutive_failures=?, next_retry_at=?, last_item_count=? WHERE id=?`)
-      .run(m.name, m.url, m.categoryHint, fromBool(m.enabled), m.pollIntervalMin, m.etag, m.lastModified, m.lastOkAt, m.lastError, m.status, m.consecutiveFailures, m.nextRetryAt, m.lastItemCount, id);
+      .prepare(`UPDATE feed_configs SET name=?, url=?, category_hint=?, feed_type=?, enabled=?, poll_interval_min=?, etag=?, last_modified=?, last_ok_at=?, last_error=?, status=?, consecutive_failures=?, next_retry_at=?, last_item_count=? WHERE id=?`)
+      .run(m.name, m.url, m.categoryHint, m.feedType, fromBool(m.enabled), m.pollIntervalMin, m.etag, m.lastModified, m.lastOkAt, m.lastError, m.status, m.consecutiveFailures, m.nextRetryAt, m.lastItemCount, id);
     return this.getFeedById(id);
   }
   async upsertFeed(feed: Partial<FeedConfig> & Pick<FeedConfig, 'id' | 'name' | 'url'>): Promise<FeedConfig> {
@@ -337,10 +346,10 @@ export class SqliteDealRepository implements DealRepository {
     const enabled = feed.enabled ?? true;
     const id = existing?.id ?? feed.id;
     this.db
-      .prepare(`INSERT INTO feed_configs (id, name, url, category_hint, enabled, poll_interval_min, etag, last_modified, last_ok_at, last_error, status, consecutive_failures, next_retry_at, last_item_count)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(url) DO UPDATE SET name=excluded.name, category_hint=excluded.category_hint, enabled=excluded.enabled, poll_interval_min=excluded.poll_interval_min, status=excluded.status`)
-      .run(id, feed.name, feed.url, feed.categoryHint ?? 'ALL', fromBool(enabled), feed.pollIntervalMin ?? 30, feed.etag ?? null, feed.lastModified ?? null, feed.lastOkAt ?? null, feed.lastError ?? null, feed.status ?? (enabled ? 'OK' : 'DISABLED'), feed.consecutiveFailures ?? 0, feed.nextRetryAt ?? null, feed.lastItemCount ?? 0);
+      .prepare(`INSERT INTO feed_configs (id, name, url, category_hint, feed_type, enabled, poll_interval_min, etag, last_modified, last_ok_at, last_error, status, consecutive_failures, next_retry_at, last_item_count)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(url) DO UPDATE SET name=excluded.name, category_hint=excluded.category_hint, feed_type=excluded.feed_type, enabled=excluded.enabled, poll_interval_min=excluded.poll_interval_min, status=excluded.status`)
+      .run(id, feed.name, feed.url, feed.categoryHint ?? 'ALL', feed.feedType ?? 'RSS', fromBool(enabled), feed.pollIntervalMin ?? 30, feed.etag ?? null, feed.lastModified ?? null, feed.lastOkAt ?? null, feed.lastError ?? null, feed.status ?? (enabled ? 'OK' : 'DISABLED'), feed.consecutiveFailures ?? 0, feed.nextRetryAt ?? null, feed.lastItemCount ?? 0);
     return (await this.getFeedById(id))!;
   }
   async deleteFeed(id: string): Promise<boolean> {
@@ -428,11 +437,35 @@ export class SqliteDealRepository implements DealRepository {
 
   async getSettings(): Promise<AppSettings> {
     const saved = await this.getMetaValue<Partial<AppSettings>>('app_settings', {});
-    return { ...DEFAULT_APP_SETTINGS, ...saved, hideTraps: { ...DEFAULT_APP_SETTINGS.hideTraps, ...(saved.hideTraps ?? {}) } };
+    return {
+      ...DEFAULT_APP_SETTINGS,
+      ...saved,
+      hideTraps: { ...DEFAULT_APP_SETTINGS.hideTraps, ...(saved.hideTraps ?? {}) },
+      qualityMode: saved.qualityMode === 'ALL' ? 'ALL' : 'STRICT',
+      minScore:
+        typeof saved.minScore === 'number' && Number.isFinite(saved.minScore)
+          ? saved.minScore
+          : DEFAULT_APP_SETTINGS.minScore,
+      includeGameExtras: Boolean(saved.includeGameExtras ?? DEFAULT_APP_SETTINGS.includeGameExtras),
+      junkBlocklist: Array.isArray(saved.junkBlocklist)
+        ? saved.junkBlocklist
+        : [...DEFAULT_APP_SETTINGS.junkBlocklist],
+      trinketBlocklist: Array.isArray(saved.trinketBlocklist)
+        ? saved.trinketBlocklist
+        : [...DEFAULT_APP_SETTINGS.trinketBlocklist],
+    };
   }
   async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
     const current = await this.getSettings();
-    const next: AppSettings = { ...current, ...patch, hideTraps: { ...current.hideTraps, ...(patch.hideTraps ?? {}) } };
+    const next: AppSettings = {
+      ...current,
+      ...patch,
+      hideTraps: { ...current.hideTraps, ...(patch.hideTraps ?? {}) },
+      junkBlocklist: Array.isArray(patch.junkBlocklist) ? patch.junkBlocklist : current.junkBlocklist,
+      trinketBlocklist: Array.isArray(patch.trinketBlocklist)
+        ? patch.trinketBlocklist
+        : current.trinketBlocklist,
+    };
     await this.setMetaValue('app_settings', next);
     return next;
   }

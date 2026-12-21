@@ -7,6 +7,7 @@ export const DEAL_SUB_CATEGORIES = [
   'FOOD',
   'RETAIL',
   'CREDIT',
+  'GEAR_TECH',
   'GENERAL',
 ] as const;
 export type DealSubCategory = (typeof DEAL_SUB_CATEGORIES)[number];
@@ -36,8 +37,69 @@ export const HARD_TRAP_FLAGS: readonly TrapFlag[] = [
 export const FEED_STATUSES = ['OK', 'BACKOFF', 'ERROR', 'DISABLED'] as const;
 export type FeedStatus = (typeof FEED_STATUSES)[number];
 
-export const FEED_CATEGORY_HINTS = ['ALL', 'FREEBIE', 'BOGO', 'COUPON', 'TRIAL'] as const;
+export const FEED_TYPES = ['RSS', 'JSON_GAMERPOWER', 'JSON_CHEAPSHARK'] as const;
+export type FeedType = (typeof FEED_TYPES)[number];
+
+export const FEED_CATEGORY_HINTS = [
+  'ALL',
+  'FREEBIE',
+  'BOGO',
+  'COUPON',
+  'TRIAL',
+  'GEAR',
+  'TECH',
+] as const;
 export type FeedCategoryHint = (typeof FEED_CATEGORY_HINTS)[number];
+
+export const QUALITY_MODES = ['STRICT', 'ALL'] as const;
+export type QualityMode = (typeof QUALITY_MODES)[number];
+
+export const DEFAULT_JUNK_BLOCKLIST: readonly string[] = [
+  'crackers',
+  'chips',
+  'pringles',
+  'cereal',
+  'toothpaste',
+  'deodorant',
+  'lotion',
+  'diapers',
+  'leggings',
+  'makeup',
+  'mascara',
+  'perfume',
+  'greeting card',
+  'photo card',
+  'acrylic paint',
+  'action figure',
+  'plush',
+  'sweatshirt',
+  'socks',
+  'polo shirt',
+  'shoe rack',
+  'crate mat',
+  'baby',
+  'toddler',
+  'kids',
+  'disney',
+  'barbie',
+  'pokemon card',
+  'coloring book',
+  'paper towels',
+  'laundry detergent',
+  'cat litter',
+];
+
+export const DEFAULT_TRINKET_BLOCKLIST: readonly string[] = [
+  'ca compliant',
+  '10rd',
+  'thin blue line',
+  'patch',
+  'sticker',
+  'keychain',
+  'ammo box',
+  'cleaning patch',
+  'colored selector',
+];
 
 export const TRIAL_KINDS = ['TRIAL', 'CREDIT_PROMO', 'REBATE'] as const;
 export type TrialKind = (typeof TRIAL_KINDS)[number];
@@ -158,6 +220,7 @@ export interface FeedConfig {
   name: string;
   url: string;
   categoryHint: FeedCategoryHint;
+  feedType: FeedType;
   enabled: boolean;
   pollIntervalMin: number;
   etag: string | null;
@@ -196,6 +259,11 @@ export interface AppSettings {
   defaultSort: DealSort;
   theme: ThemeMode;
   pollEnabled: boolean;
+  qualityMode: QualityMode;
+  minScore: number;
+  includeGameExtras: boolean;
+  junkBlocklist: string[];
+  trinketBlocklist: string[];
   webhookType: WebhookType;
   webhookUrl: string;
   webhookMinScore: number;
@@ -207,6 +275,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultSort: 'hot',
   theme: 'dark',
   pollEnabled: false,
+  qualityMode: 'STRICT',
+  minScore: 6.0,
+  includeGameExtras: false,
+  junkBlocklist: [...DEFAULT_JUNK_BLOCKLIST],
+  trinketBlocklist: [...DEFAULT_TRINKET_BLOCKLIST],
   webhookType: 'OFF',
   webhookUrl: '',
   webhookMinScore: 7.5,
@@ -227,6 +300,8 @@ export interface DealQueryFilter {
   savedOnly?: boolean;
   includeDismissed?: boolean;
   hideTraps?: Partial<HideTrapsConfig>;
+  minScore?: number;
+  qualityMode?: QualityMode;
   limit?: number;
   offset?: number;
 }
@@ -250,5 +325,20 @@ export interface BackupPayload {
   trackedTrials: TrackedTrial[];
   feedConfigs: FeedConfig[];
   watchRules: WatchRule[];
-  settings?: Omit<AppSettings, 'webhookUrl'> & { webhookUrl?: string };
+  settings?: Omit<
+    AppSettings,
+    | 'webhookUrl'
+    | 'qualityMode'
+    | 'minScore'
+    | 'includeGameExtras'
+    | 'junkBlocklist'
+    | 'trinketBlocklist'
+  > & {
+    webhookUrl?: string;
+    qualityMode?: QualityMode;
+    minScore?: number;
+    includeGameExtras?: boolean;
+    junkBlocklist?: string[];
+    trinketBlocklist?: string[];
+  };
 }

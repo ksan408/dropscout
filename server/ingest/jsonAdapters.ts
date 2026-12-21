@@ -1,0 +1,329 @@
+import type { FeedConfig, FeedType } from '../../shared/types.js';
+import type { RawFeedItemInput } from '../engine/rulesEngine.js';
+import { isAllowedFeedUrl } from './urlNormalizer.js';
+
+export const JSON_FEED_USER_AGENT =
+  'DropScout/1.0 (+https://dropscout.local; deal-aggregator)';
+const FETCH_TIMEOUT_MS = 8_000;
+
+export function inferFeedTypeFromUrl(url: string): FeedType {
+  const lower = (url ?? '').toLowerCase();
+  if (lower.includes('gamerpower.com/api/')) return 'JSON_GAMERPOWER';
+  if (lower.includes('cheapshark.com/api/')) return 'JSON_CHEAPSHARK';
+  return 'RSS';
+}
+
+const CHEAPSHARK_STORES: Record<string, string> = {
+  '1': 'Steam',
+  '2': 'GamersGate',
+  '3': 'GreenManGaming',
+  '7': 'GOG',
+  '8': 'Origin',
+  '11': 'Humble Store',
+  '13': 'Uplay',
+  '15': 'Fanatical',
+  '21': 'WinGameStore',
+  '23': 'GameBillet',
+  '24': 'Voidu',
+  '25': 'Epic Games Store',
+  '27': 'Gamesplanet',
+  '28': 'Gamesload',
+  '29': '2Game',
+  '30': 'IndieGala',
+  '31': 'Blizzard Shop',
+  '33': 'DLGamer',
+  '34': 'Noctre',
+  '35': 'DreamGame',
+};
+
+function parseDollarWorth(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const match = /\$(\d+(?:,\d{3})*(?:\.\d{1,2})?)/.exec(raw);
+  if (!match) return null;
+  const val = Number(match[1].replace(/,/g, ''));
+  return Number.isFinite(val) && val > 0 ? val : null;
+}
+
+function parseGamerPowerDate(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim() || raw.trim().toUpperCase() === 'N/A') {
+    return undefined;
+  }
+  const normalized = raw.trim().replace(' ', 'T');
+  const isoCandidate = normalized.endsWith('Z') ? normalized : `${normalized}Z`;
+  const ts = Date.parse(isoCandidate);
+  return Number.isFinite(ts) ? new Date(ts).toISOString() : undefined;
+}
+
+function inferGamerPowerMerchant(platforms: string, title: string): string {
+  const hay = `${platforms} ${title}`.toLowerCase();
+  if (hay.includes('epic')) return 'Epic Games Store';
+  if (hay.includes('steam')) return 'Steam';
+  if (hay.includes('gog')) return 'GOG';
+  if (hay.includes('itch.io') || hay.includes('itch')) return 'itch.io';
+  if (hay.includes('ubisoft')) return 'Ubisoft Store';
+  if (hay.includes('playstation') || hay.includes('ps5') || hay.includes('ps4')) return 'PlayStation Store';
+  if (hay.includes('xbox')) return 'Xbox Store';
+  if (hay.includes('nintendo')) return 'Nintendo eShop';
+  return 'GamerPower';
+}
+
+const LOW_VALUE_GIVEAWAY_RE =
+  /\b(beta\s+key|closed\s+beta|alpha\s+key|loot\s*box|in[\s-]?game\s+item|skin\s+pack|starter\s+pack|dlc\s+pack|xp\s+boost|crate\s+key)\b/i;
+
+export function parseGamerPowerPayload(
+  payload: unknown,
+  opts: {
+    feedId: string;
+    feedName: string;
+    includeExtras?: boolean;
+    maxItems?: number;
+    nowMs?: number;
+  },
+): RawFeedItemInput[] {
+  if (!Array.isArray(payload)) {
+    throw new Error('GamerPower API returned non-array JSON');
+  }
+  const maxItems = Math.max(1, opts.maxItems ?? 30);
+  const items: RawFeedItemInput[] = [];
+
+  for (const row of payload) {
+    if (items.length >= maxItems) break;
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const status = String(r.status ?? '').trim().toLowerCase();
+    if (status && status !== 'active') continue;
+
+    const title = String(r.title ?? '').trim();
+    const rawUrl = String(r.open_giveaway_url ?? r.open_giveaway ?? r.gamerpower_url ?? '').trim();
+    if (!title || !rawUrl) continue;
+
+    const type = String(r.type ?? '').trim();
+    const isFullGame = type.toLowerCase() === 'game';
+    if (!opts.includeExtras) {
+      if (!isFullGame) continue;
+      if (LOW_VALUE_GIVEAWAY_RE.test(title)) continue;
+    }
+
+    const platforms = String(r.platforms ?? '').trim();
+    const worth = parseDollarWorth(r.worth);
+    const desc = String(r.description ?? '').trim();
+    const summaryParts = [platforms ? `Platforms: ${platforms}.` : '', desc].filter(Boolean);
+    const valueLabel = worth ? `$0.00 (Reg $${worth.toFixed(2)})` : '$0.00 Free Game';
+
+    items.push({
+      feedId: opts.feedId,
+      feedName: opts.feedName,
+      feedCategoryHint: 'FREEBIE',
+      rawTitle: title,
+      rawSummary: summaryParts.join(' '),
+      rawUrl,
+      publishedAt: parseGamerPowerDate(r.published_date),
+      expiresAt: parseGamerPowerDate(r.end_date) ?? null,
+      nowMs: opts.nowMs,
+      forcedLane: 'FREEBIE',
+      forcedSubCategory: 'DIGITAL',
+      forcedMerchant: inferGamerPowerMerchant(platforms, title),
+      forcedSalePrice: 0,
+      forcedOrigPrice: worth,
+      forcedDiscountPct: 100,
+      forcedValueLabel: valueLabel,
+    });
+  }
+
+  return items;
+}
+
+export function parseCheapSharkPayload(
+  payload: unknown,
+  opts: {
+    feedId: string;
+    feedName: string;
+    maxItems?: number;
+    nowMs?: number;
+  },
+): RawFeedItemInput[] {
+  if (!Array.isArray(payload)) {
+    throw new Error('CheapShark API returned non-array JSON');
+  }
+  const maxItems = Math.max(1, opts.maxItems ?? 30);
+  const items: RawFeedItemInput[] = [];
+
+  for (const row of payload) {
+    if (items.length >= maxItems) break;
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    if (String(r.isOnSale ?? '1') === '0') continue;
+
+    const savings = Number(r.savings);
+    const steamRatingCount = Number(r.steamRatingCount ?? 0);
+    const metacriticScore = Number(r.metacriticScore ?? 0);
+    if (!Number.isFinite(savings) || savings < 65) continue;
+    if (steamRatingCount < 200 && metacriticScore < 75) continue;
+
+    const title = String(r.title ?? '').trim();
+    const dealId = String(r.dealID ?? '').trim();
+    if (!title || !dealId) continue;
+
+    const salePrice = Number(r.salePrice);
+    const normalPrice = Number(r.normalPrice);
+    const safeSale = Number.isFinite(salePrice) && salePrice >= 0 ? salePrice : null;
+    const safeNormal = Number.isFinite(normalPrice) && normalPrice > 0 ? normalPrice : null;
+    const discountPct = Math.min(100, Math.round(savings));
+    const storeId = String(r.storeID ?? '').trim();
+    const merchant = CHEAPSHARK_STORES[storeId] ?? 'PC Game Store';
+    const isFree = safeSale === 0;
+    const steamPct = String(r.steamRatingPercent ?? '').trim();
+    const steamText = String(r.steamRatingText ?? '').trim();
+    const ratingNotes = [
+      steamText && steamPct ? `Steam: ${steamText} (${steamPct}%, ${steamRatingCount} reviews)` : '',
+      metacriticScore > 0 ? `Metacritic: ${metacriticScore}` : '',
+    ].filter(Boolean);
+
+    const lastChangeSec = Number(r.lastChange);
+    const publishedAt =
+      Number.isFinite(lastChangeSec) && lastChangeSec > 0
+        ? new Date(lastChangeSec * 1000).toISOString()
+        : undefined;
+
+    const valueLabel =
+      isFree && safeNormal
+        ? `$0.00 (Reg $${safeNormal.toFixed(2)})`
+        : isFree
+          ? '$0.00 Free'
+          : safeSale !== null && safeNormal !== null
+            ? `$${safeSale.toFixed(2)} (Reg $${safeNormal.toFixed(2)})`
+            : `${discountPct}% Off`;
+
+    items.push({
+      feedId: opts.feedId,
+      feedName: opts.feedName,
+      feedCategoryHint: isFree ? 'FREEBIE' : 'COUPON',
+      rawTitle: `${merchant}: ${title} (${discountPct}% Off)`,
+      rawSummary: ratingNotes.join(' · ') || `PC game deal on ${merchant}.`,
+      rawUrl: `https://www.cheapshark.com/redirect?dealID=${encodeURIComponent(decodeURIComponent(dealId))}`,
+      publishedAt,
+      nowMs: opts.nowMs,
+      forcedLane: isFree ? 'FREEBIE' : 'COUPON',
+      forcedSubCategory: 'DIGITAL',
+      forcedMerchant: merchant,
+      forcedSalePrice: safeSale,
+      forcedOrigPrice: safeNormal,
+      forcedDiscountPct: discountPct,
+      forcedValueLabel: valueLabel,
+    });
+  }
+
+  return items;
+}
+
+async function fetchJsonWithGuard(
+  url: string,
+  fetchFn: typeof fetch,
+): Promise<{ statusCode: number; payload: unknown }> {
+  const guard = isAllowedFeedUrl(url);
+  if (!guard.ok) throw new Error(guard.reason ?? 'Blocked feed URL');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const res = await fetchFn(url, {
+      headers: {
+        'User-Agent': JSON_FEED_USER_AGENT,
+        Accept: 'application/json, text/plain;q=0.5',
+      },
+      redirect: 'follow',
+      signal: controller.signal,
+    });
+    if (res.url && !isAllowedFeedUrl(res.url).ok) {
+      throw new Error('Feed redirect target blocked (private/loopback host)');
+    }
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status} ${res.statusText}`.trim()) as Error & {
+        statusCode?: number;
+        response?: Response;
+      };
+      err.statusCode = res.status;
+      err.response = res;
+      throw err;
+    }
+    const text = await res.text();
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      throw new Error('API did not return valid JSON');
+    }
+    return { statusCode: res.status, payload };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchGamerPowerDeals(
+  feed: Pick<FeedConfig, 'id' | 'name' | 'url'>,
+  opts: { includeExtras?: boolean; maxItems?: number; nowMs?: number; fetchFn?: typeof fetch } = {},
+): Promise<{ items: RawFeedItemInput[]; statusCode: number }> {
+  const { statusCode, payload } = await fetchJsonWithGuard(feed.url, opts.fetchFn ?? fetch);
+  const items = parseGamerPowerPayload(payload, {
+    feedId: feed.id,
+    feedName: feed.name,
+    includeExtras: opts.includeExtras,
+    maxItems: opts.maxItems,
+    nowMs: opts.nowMs,
+  });
+  return { items, statusCode };
+}
+
+export async function fetchCheapSharkDeals(
+  feed: Pick<FeedConfig, 'id' | 'name' | 'url'>,
+  opts: { maxItems?: number; nowMs?: number; fetchFn?: typeof fetch } = {},
+): Promise<{ items: RawFeedItemInput[]; statusCode: number }> {
+  const { statusCode, payload } = await fetchJsonWithGuard(feed.url, opts.fetchFn ?? fetch);
+  const items = parseCheapSharkPayload(payload, {
+    feedId: feed.id,
+    feedName: feed.name,
+    maxItems: opts.maxItems,
+    nowMs: opts.nowMs,
+  });
+  return { items, statusCode };
+}
+
+export async function testJsonFeed(
+  feedType: Exclude<FeedType, 'RSS'>,
+  url: string,
+  fetchFn: typeof fetch = fetch,
+  includeExtras = false,
+): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  itemCount: number;
+  sampleTitles: string[];
+  error?: string;
+}> {
+  try {
+    const res =
+      feedType === 'JSON_GAMERPOWER'
+        ? await fetchGamerPowerDeals(
+            { id: 'test-feed', name: 'GamerPower Giveaways', url },
+            { includeExtras, maxItems: 50, fetchFn },
+          )
+        : await fetchCheapSharkDeals(
+            { id: 'test-feed', name: 'CheapShark PC Deals', url },
+            { maxItems: 50, fetchFn },
+          );
+    return {
+      ok: true,
+      statusCode: res.statusCode,
+      itemCount: res.items.length,
+      sampleTitles: res.items.slice(0, 5).map((i) => i.rawTitle),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      statusCode: (err as { statusCode?: number }).statusCode,
+      itemCount: 0,
+      sampleTitles: [],
+      error: err instanceof Error ? err.message.slice(0, 240) : String(err).slice(0, 240),
+    };
+  }
+}

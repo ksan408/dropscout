@@ -19,6 +19,7 @@ import { sendTestAlert } from '../server/alerts/notifier.js';
 import { D1DealRepository } from '../server/db/d1Repository.js';
 import type { ExecutionContextLike, ScheduledControllerLike } from '../server/db/d1Types.js';
 import { seedDatabase } from '../server/db/seedCore.js';
+import { inferFeedTypeFromUrl } from '../server/ingest/jsonAdapters.js';
 import { isAllowedFeedUrl } from '../server/ingest/urlNormalizer.js';
 import {
   buildWorkerConfig,
@@ -121,6 +122,8 @@ export async function handleApiRequest(request: Request, env: WorkerEnv, fetchFn
           savedOnly: q.savedOnly,
           includeDismissed: q.includeDismissed,
           hideTraps: parseHideTraps(q.hideTraps),
+          minScore: q.minScore,
+          qualityMode: q.qualityMode,
           limit: q.limit,
           offset: q.offset,
         }),
@@ -154,8 +157,8 @@ export async function handleApiRequest(request: Request, env: WorkerEnv, fetchFn
       const summary = await syncFeedsWorker(repo, env, {
         feedId: parsed.data?.feedId,
         force: parsed.data?.force ?? true,
-        maxFeeds: parsed.data?.feedId ? 1 : 4,
-        maxItemsPerFeed: 20,
+        maxFeeds: parsed.data?.feedId ? 1 : 12,
+        maxItemsPerFeed: 25,
         runAi: config.aiProvider !== 'OFF',
         fetchFn,
       });
@@ -196,7 +199,9 @@ export async function handleApiRequest(request: Request, env: WorkerEnv, fetchFn
         if (!parsed.success) return validationError(parsed.error);
         const allowed = isAllowedFeedUrl(parsed.data.url);
         if (!allowed.ok) return jsonResponse({ error: allowed.reason ?? 'Feed URL is not allowed' }, 400);
-        return jsonResponse({ feed: await repo.createFeed(parsed.data) }, 201);
+        const feedType =
+          parsed.data.feedType === 'RSS' ? inferFeedTypeFromUrl(parsed.data.url) : parsed.data.feedType;
+        return jsonResponse({ feed: await repo.createFeed({ ...parsed.data, feedType }) }, 201);
       }
     }
 
@@ -204,7 +209,25 @@ export async function handleApiRequest(request: Request, env: WorkerEnv, fetchFn
     if (feedTestMatch && method === 'POST') {
       const feed = await repo.getFeedById(decodeURIComponent(feedTestMatch[1]));
       if (!feed) return jsonResponse({ error: 'Feed not found' }, 404);
-      return jsonResponse(await testSingleFeedWorker(feed.url, fetchFn));
+      const settings = await repo.getSettings();
+      const result = await testSingleFeedWorker(feed, fetchFn, settings.includeGameExtras);
+      const nowIso = new Date().toISOString();
+      if (result.ok) {
+        await repo.updateFeed(feed.id, {
+          status: feed.enabled ? 'OK' : 'DISABLED',
+          lastOkAt: nowIso,
+          lastError: null,
+          consecutiveFailures: 0,
+          nextRetryAt: null,
+          lastItemCount: result.itemCount,
+        });
+      } else {
+        await repo.updateFeed(feed.id, {
+          status: 'ERROR',
+          lastError: result.error ?? 'Feed test failed',
+        });
+      }
+      return jsonResponse(result);
     }
 
     const feedMatch = /^\/api\/feeds\/([^/]+)$/.exec(path);

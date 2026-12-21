@@ -10,12 +10,15 @@ import type {
   DealWithSources,
   FreebieSubFilter,
   HideTrapsConfig,
+  QualityMode,
 } from '../lib/types.js';
 
 interface FreebiesViewProps {
   searchQuery: string;
   sort: DealSort;
   hideTraps: HideTrapsConfig;
+  qualityMode: QualityMode;
+  minScore: number;
   syncTick: number;
   copiedCode: string | null;
   onCopyCode: (code: string) => void;
@@ -29,6 +32,8 @@ export function FreebiesView({
   searchQuery,
   sort,
   hideTraps,
+  qualityMode,
+  minScore,
   syncTick,
   copiedCode,
   onCopyCode,
@@ -56,6 +61,8 @@ export function FreebiesView({
       sort,
       q: searchQuery || undefined,
       hideTraps: effectiveHideTraps,
+      qualityMode,
+      minScore: showHardTraps ? 0 : minScore,
       limit: 80,
     },
     onApiStatus,
@@ -69,7 +76,13 @@ export function FreebiesView({
   const filtered = useMemo(() => {
     if (subFilter === 'digital') return deals.filter((d) => d.subCategory === 'DIGITAL');
     if (subFilter === 'physical') {
-      return deals.filter((d) => d.subCategory === 'PHYSICAL' || d.subCategory === 'FOOD' || d.subCategory === 'RETAIL');
+      return deals.filter(
+        (d) =>
+          d.subCategory === 'PHYSICAL' ||
+          d.subCategory === 'FOOD' ||
+          d.subCategory === 'RETAIL' ||
+          d.subCategory === 'GEAR_TECH',
+      );
     }
     return deals;
   }, [deals, subFilter]);

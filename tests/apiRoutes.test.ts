@@ -57,7 +57,7 @@ describe('Express 5 REST API integration', () => {
     const freebies = await (await fetch(`${baseUrl}/api/deals?lane=FREEBIE&hideTraps=EXPIRED,NEW_LINE_PORTIN,BILL_CREDITS`)).json();
     expect(freebies.deals.length).toBe(5); // excludes carrier trap freebie
 
-    const allFreebies = await (await fetch(`${baseUrl}/api/deals?lane=FREEBIE&hideTraps=none`)).json();
+    const allFreebies = await (await fetch(`${baseUrl}/api/deals?lane=FREEBIE&hideTraps=none&minScore=0`)).json();
     expect(allFreebies.deals.length).toBe(6);
 
     const patched = await fetch(`${baseUrl}/api/deals/deal-free-steam-indie`, {

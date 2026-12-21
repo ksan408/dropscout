@@ -1,13 +1,27 @@
-import { AI_PROVIDERS, type AiProvider, type AiStatus, type DealWithSources, type FeedConfig, type SyncSummary } from '../shared/types.js';
+import {
+  AI_PROVIDERS,
+  type AiProvider,
+  type AiStatus,
+  type DealWithSources,
+  type FeedConfig,
+  type FeedType,
+  type SyncSummary,
+} from '../shared/types.js';
 import { dispatchAlertsForDeals } from '../server/alerts/notifier.js';
 import type { AppConfig } from '../server/config.js';
 import type { AssetsFetcherLike, D1DatabaseLike } from '../server/db/d1Types.js';
 import type { DealRepository } from '../server/db/repositoryTypes.js';
 import { enrichTopDeals } from '../server/engine/aiEnricher.js';
 import { findDuplicateDeal, mergeDealHit } from '../server/engine/deduper.js';
-import { evaluateRawItem } from '../server/engine/rulesEngine.js';
+import { evaluateRawItem, type RawFeedItemInput } from '../server/engine/rulesEngine.js';
 import { STARTER_FEEDS } from '../server/ingest/defaultFeeds.js';
 import { parseFeedXml } from '../server/ingest/feedXml.js';
+import {
+  fetchCheapSharkDeals,
+  fetchGamerPowerDeals,
+  inferFeedTypeFromUrl,
+  testJsonFeed,
+} from '../server/ingest/jsonAdapters.js';
 import { isAllowedFeedUrl } from '../server/ingest/urlNormalizer.js';
 
 export interface WorkerEnv {
@@ -22,8 +36,9 @@ export interface WorkerEnv {
   DISCORD_WEBHOOK_URL?: string;
 }
 
-const FEED_USER_AGENT = 'DropScout/1.0 (+https://dropscout.local; cloudflare-worker-rss)';
+const FEED_USER_AGENT = 'DropScout/1.0 (+https://dropscout.local; deal-aggregator)';
 const FETCH_TIMEOUT_MS = 8_000;
+const WORKER_SYNC_CONCURRENCY = 4;
 const BACKOFF_MINUTES = [15, 30, 60, 120] as const;
 
 export function buildWorkerConfig(env: WorkerEnv): AppConfig {
@@ -141,10 +156,24 @@ export async function ensureStarterFeeds(repo: DealRepository): Promise<void> {
   }
 }
 
-export async function testSingleFeedWorker(url: string, fetchFn: typeof fetch = fetch) {
+export async function testSingleFeedWorker(
+  feedOrUrl: string | Pick<FeedConfig, 'url' | 'feedType'>,
+  fetchFn: typeof fetch = fetch,
+  includeExtras = false,
+) {
+  const url = typeof feedOrUrl === 'string' ? feedOrUrl : feedOrUrl.url;
+  const resolvedType: FeedType =
+    typeof feedOrUrl === 'string'
+      ? inferFeedTypeFromUrl(url)
+      : feedOrUrl.feedType ?? inferFeedTypeFromUrl(url);
+
+  if (resolvedType === 'JSON_GAMERPOWER' || resolvedType === 'JSON_CHEAPSHARK') {
+    return testJsonFeed(resolvedType, url, fetchFn, includeExtras);
+  }
+
   try {
     const fetched = await fetchXml(url, {}, fetchFn);
-    const items = parseFeedXml(fetched.xml, 10);
+    const items = parseFeedXml(fetched.xml, 50);
     return {
       ok: true,
       statusCode: fetched.statusCode,
@@ -170,6 +199,24 @@ function isFeedDue(feed: FeedConfig, nowMs: number, force: boolean): boolean {
   return nowMs - Date.parse(feed.lastOkAt) >= feed.pollIntervalMin * 60_000;
 }
 
+export function sortFeedsForPolling(feeds: FeedConfig[]): FeedConfig[] {
+  return [...feeds].sort((a, b) => {
+    const aFail = a.consecutiveFailures > 0 ? 1 : 0;
+    const bFail = b.consecutiveFailures > 0 ? 1 : 0;
+    if (aFail !== bFail) return aFail - bFail;
+    if (aFail === 0) {
+      // Healthy never-polled feeds go first, then oldest lastOkAt first
+      if (!a.lastOkAt && b.lastOkAt) return -1;
+      if (a.lastOkAt && !b.lastOkAt) return 1;
+      return (a.lastOkAt ?? '').localeCompare(b.lastOkAt ?? '');
+    }
+    if (a.consecutiveFailures !== b.consecutiveFailures) {
+      return a.consecutiveFailures - b.consecutiveFailures;
+    }
+    return (a.nextRetryAt ?? '').localeCompare(b.nextRetryAt ?? '');
+  });
+}
+
 export async function syncFeedsWorker(
   repo: DealRepository,
   env: WorkerEnv,
@@ -188,48 +235,78 @@ export async function syncFeedsWorker(
   const nowIso = new Date(nowMs).toISOString();
 
   await ensureStarterFeeds(repo);
-  const allFeeds = await repo.listFeeds();
-  const eligible = opts.feedId
-    ? allFeeds.filter((f) => f.id === opts.feedId && f.enabled)
-    : allFeeds
-        .filter((f) => isFeedDue(f, nowMs, opts.force ?? true))
-        .sort((a, b) => (a.lastOkAt ?? '').localeCompare(b.lastOkAt ?? ''));
-  const targets = opts.maxFeeds ? eligible.slice(0, opts.maxFeeds) : eligible;
-  const maxItems = opts.maxItemsPerFeed ?? 20;
-
-  const [watchRules, recentDeals] = await Promise.all([
+  const [allFeeds, settings, watchRules, recentDeals] = await Promise.all([
+    repo.listFeeds(),
+    repo.getSettings(),
     repo.listWatchRules(),
     repo.findRecentDeals(new Date(nowMs - 48 * 3_600_000).toISOString()),
   ]);
+
+  const eligible = opts.feedId
+    ? allFeeds.filter((f) => f.id === opts.feedId && f.enabled)
+    : sortFeedsForPolling(allFeeds.filter((f) => isFeedDue(f, nowMs, opts.force ?? true)));
+  const targets = opts.maxFeeds ? eligible.slice(0, opts.maxFeeds) : eligible;
+  const maxItems = opts.maxItemsPerFeed ?? 20;
+
   const pool: DealWithSources[] = [...recentDeals];
   const touched: DealWithSources[] = [];
 
   let added = 0;
   let merged = 0;
   let errors = 0;
+  let cursor = 0;
 
-  for (const feed of targets) {
+  const processFeed = async (feed: FeedConfig) => {
     try {
-      const fetched = await fetchXml(feed.url, { etag: feed.etag, lastModified: feed.lastModified }, fetchFn);
-      if (fetched.notModified) {
-        await repo.updateFeed(feed.id, { status: 'OK', lastOkAt: nowIso, lastError: null, consecutiveFailures: 0, nextRetryAt: null });
-        continue;
+      let rawInputs: RawFeedItemInput[] = [];
+      let etag = feed.etag;
+      let lastModified = feed.lastModified;
+      const effectiveType: FeedType =
+        feed.feedType === 'RSS' ? inferFeedTypeFromUrl(feed.url) : feed.feedType;
+
+      if (effectiveType === 'JSON_GAMERPOWER') {
+        const res = await fetchGamerPowerDeals(feed, {
+          includeExtras: settings.includeGameExtras,
+          maxItems,
+          nowMs,
+          fetchFn,
+        });
+        rawInputs = res.items;
+      } else if (effectiveType === 'JSON_CHEAPSHARK') {
+        const res = await fetchCheapSharkDeals(feed, { maxItems, nowMs, fetchFn });
+        rawInputs = res.items;
+      } else {
+        const fetched = await fetchXml(feed.url, { etag: feed.etag, lastModified: feed.lastModified }, fetchFn);
+        if (fetched.notModified) {
+          await repo.updateFeed(feed.id, {
+            status: 'OK',
+            lastOkAt: nowIso,
+            lastError: null,
+            consecutiveFailures: 0,
+            nextRetryAt: null,
+          });
+          console.log('[DropScout Sync]', feed.name, '304 Not Modified');
+          return;
+        }
+        etag = fetched.etag;
+        lastModified = fetched.lastModified;
+        const parsed = parseFeedXml(fetched.xml, maxItems);
+        rawInputs = parsed.map((item) => ({
+          feedId: feed.id,
+          feedName: feed.name,
+          feedCategoryHint: feed.categoryHint,
+          rawTitle: item.title,
+          rawSummary: item.summary,
+          rawUrl: item.link,
+          publishedAt: item.publishedAt,
+          nowMs,
+        }));
       }
-      const items = parseFeedXml(fetched.xml, maxItems);
-      for (const item of items) {
-        const candidate = evaluateRawItem(
-          {
-            feedId: feed.id,
-            feedName: feed.name,
-            feedCategoryHint: feed.categoryHint,
-            rawTitle: item.title,
-            rawSummary: item.summary,
-            rawUrl: item.link,
-            publishedAt: item.publishedAt,
-            nowMs,
-          },
-          watchRules,
-        );
+
+      let feedAdded = 0;
+      let feedMerged = 0;
+      for (const input of rawInputs) {
+        const candidate = evaluateRawItem(input, watchRules);
         if (!candidate) continue;
 
         const dup = findDuplicateDeal(candidate, pool, 48);
@@ -239,25 +316,32 @@ export async function syncFeedsWorker(
           if (idx >= 0) pool[idx] = updated;
           if (updated.seenCount > dup.seenCount) {
             merged += 1;
+            feedMerged += 1;
             touched.push(updated);
           }
         } else {
           const saved = await repo.upsertDeal(candidate);
           pool.unshift(saved);
           added += 1;
+          feedAdded += 1;
           touched.push(saved);
         }
       }
       await repo.updateFeed(feed.id, {
-        etag: fetched.etag,
-        lastModified: fetched.lastModified,
+        etag,
+        lastModified,
         lastOkAt: nowIso,
         lastError: null,
         status: 'OK',
         consecutiveFailures: 0,
         nextRetryAt: null,
-        lastItemCount: items.length,
+        lastItemCount: rawInputs.length,
       });
+      console.log(
+        '[DropScout Sync]',
+        feed.name,
+        `${effectiveType}: parsed=${rawInputs.length} added=${feedAdded} merged=${feedMerged}`,
+      );
     } catch (err) {
       errors += 1;
       const failures = feed.consecutiveFailures + 1;
@@ -265,14 +349,26 @@ export async function syncFeedsWorker(
       const retryMs = res
         ? parseRetryAfterMs(res, failures)
         : BACKOFF_MINUTES[Math.min(BACKOFF_MINUTES.length - 1, failures - 1)] * 60_000;
+      const message = formatError(err);
+      console.warn('[DropScout Sync Error]', feed.name, message);
       await repo.updateFeed(feed.id, {
         status: failures >= 3 ? 'ERROR' : 'BACKOFF',
         consecutiveFailures: failures,
-        lastError: formatError(err),
+        lastError: message,
         nextRetryAt: new Date(nowMs + retryMs).toISOString(),
       });
     }
-  }
+  };
+
+  const workerCount = Math.min(WORKER_SYNC_CONCURRENCY, Math.max(1, targets.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < targets.length) {
+        const next = targets[cursor++];
+        if (next) await processFeed(next);
+      }
+    }),
+  );
 
   const aiRes = opts.runAi ? await enrichTopDeals(repo, config, fetchFn) : { enriched: 0 };
   const alertRes = await dispatchAlertsForDeals(repo, touched, config, fetchFn);

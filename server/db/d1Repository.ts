@@ -13,6 +13,7 @@ import {
   type TrialStatus,
   type WatchRule,
 } from '../../shared/types.js';
+import { filterDealsByQuality } from '../engine/qualityGate.js';
 import type { D1DatabaseLike, D1PreparedStatementLike } from './d1Types.js';
 import {
   computeWatchAdjustedScore,
@@ -77,19 +78,11 @@ export class D1DealRepository implements DealRepository {
 
   async listDeals(filter: DealQueryFilter = {}): Promise<DealListResult> {
     const [settings, rules] = await Promise.all([this.getSettings(), this.listWatchRules()]);
-    const muteKeywords = rules
-      .filter((r) => r.mode === 'HARD_MUTE')
-      .map((r) => r.keyword.trim().toLowerCase())
-      .filter(Boolean);
 
     const conditions: string[] = [];
     const params: unknown[] = [];
     if (!filter.includeDismissed) conditions.push('is_dismissed = 0');
     if (filter.savedOnly) conditions.push('is_saved = 1');
-    if (filter.lane) {
-      conditions.push('lane = ?');
-      params.push(filter.lane);
-    }
     if (filter.subCategory) {
       conditions.push('sub_category = ?');
       params.push(filter.subCategory);
@@ -111,13 +104,6 @@ export class D1DealRepository implements DealRepository {
       conditions.push('trap_flags_json NOT LIKE ?');
       params.push(`%"${flag}"%`);
     }
-    for (const kw of muteKeywords) {
-      conditions.push(
-        '(LOWER(clean_title) NOT LIKE ? AND LOWER(merchant) NOT LIKE ? AND LOWER(sanitized_summary) NOT LIKE ?)',
-      );
-      const pattern = `%${kw}%`;
-      params.push(pattern, pattern, pattern);
-    }
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
     const orderMap: Record<string, string> = {
@@ -130,14 +116,32 @@ export class D1DealRepository implements DealRepository {
     const limit = Math.max(1, Math.min(200, filter.limit ?? 60));
     const offset = Math.max(0, filter.offset ?? 0);
 
-    const [countRow, rowsRes, countsByLane] = await Promise.all([
-      this.db.prepare(`SELECT COUNT(*) as total FROM deals ${where}`).bind(...params).first<{ total: number }>(),
-      this.db.prepare(`SELECT * FROM deals ${where} ORDER BY ${orderBy} LIMIT ? OFFSET ?`).bind(...params, limit, offset).all<DealRow>(),
-      this.getCountsByLane(filter.includeDismissed),
-    ]);
+    const rowsRes = await this.db
+      .prepare(`SELECT * FROM deals ${where} ORDER BY ${orderBy} LIMIT 500`)
+      .bind(...params)
+      .all<DealRow>();
+    const qualityFiltered = filterDealsByQuality(await this.attachSources(rowsRes.results ?? []), {
+      settings,
+      watchRules: rules,
+      qualityMode: filter.qualityMode ?? settings.qualityMode,
+      minScore: filter.minScore,
+      savedOnly: filter.savedOnly,
+      includeDismissed: filter.includeDismissed,
+    });
+
+    const countsByLane = emptyLaneCounts();
+    for (const d of qualityFiltered) {
+      if (d.lane in countsByLane) countsByLane[d.lane] += 1;
+      countsByLane.ALL += 1;
+    }
+
+    const laneFiltered = filter.lane
+      ? qualityFiltered.filter((d) => d.lane === filter.lane)
+      : qualityFiltered;
+
     return {
-      deals: await this.attachSources(rowsRes.results ?? []),
-      total: Number(countRow?.total ?? 0),
+      deals: laneFiltered.slice(offset, offset + limit),
+      total: laneFiltered.length,
       countsByLane,
     };
   }
@@ -315,8 +319,8 @@ export class D1DealRepository implements DealRepository {
   async createFeed(input: CreateFeedInput): Promise<FeedConfig> {
     const id = input.id ?? uuid();
     await this.db
-      .prepare('INSERT INTO feed_configs (id, name, url, category_hint, enabled, poll_interval_min, status) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .bind(id, input.name, input.url, input.categoryHint, fromBool(input.enabled), input.pollIntervalMin, input.enabled ? 'OK' : 'DISABLED')
+      .prepare('INSERT INTO feed_configs (id, name, url, category_hint, feed_type, enabled, poll_interval_min, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(id, input.name, input.url, input.categoryHint, input.feedType ?? 'RSS', fromBool(input.enabled), input.pollIntervalMin, input.enabled ? 'OK' : 'DISABLED')
       .run();
     return (await this.getFeedById(id))!;
   }
@@ -325,8 +329,8 @@ export class D1DealRepository implements DealRepository {
     if (!existing) return null;
     const m: FeedConfig = { ...existing, ...patch };
     await this.db
-      .prepare('UPDATE feed_configs SET name=?, url=?, category_hint=?, enabled=?, poll_interval_min=?, etag=?, last_modified=?, last_ok_at=?, last_error=?, status=?, consecutive_failures=?, next_retry_at=?, last_item_count=? WHERE id=?')
-      .bind(m.name, m.url, m.categoryHint, fromBool(m.enabled), m.pollIntervalMin, m.etag, m.lastModified, m.lastOkAt, m.lastError, m.status, m.consecutiveFailures, m.nextRetryAt, m.lastItemCount, id)
+      .prepare('UPDATE feed_configs SET name=?, url=?, category_hint=?, feed_type=?, enabled=?, poll_interval_min=?, etag=?, last_modified=?, last_ok_at=?, last_error=?, status=?, consecutive_failures=?, next_retry_at=?, last_item_count=? WHERE id=?')
+      .bind(m.name, m.url, m.categoryHint, m.feedType, fromBool(m.enabled), m.pollIntervalMin, m.etag, m.lastModified, m.lastOkAt, m.lastError, m.status, m.consecutiveFailures, m.nextRetryAt, m.lastItemCount, id)
       .run();
     return this.getFeedById(id);
   }
@@ -339,11 +343,11 @@ export class D1DealRepository implements DealRepository {
     const id = existing?.id ?? feed.id;
     await this.db
       .prepare(
-        `INSERT INTO feed_configs (id, name, url, category_hint, enabled, poll_interval_min, etag, last_modified, last_ok_at, last_error, status, consecutive_failures, next_retry_at, last_item_count)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(url) DO UPDATE SET name=excluded.name, category_hint=excluded.category_hint, enabled=excluded.enabled, poll_interval_min=excluded.poll_interval_min, status=excluded.status`,
+        `INSERT INTO feed_configs (id, name, url, category_hint, feed_type, enabled, poll_interval_min, etag, last_modified, last_ok_at, last_error, status, consecutive_failures, next_retry_at, last_item_count)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(url) DO UPDATE SET name=excluded.name, category_hint=excluded.category_hint, feed_type=excluded.feed_type, enabled=excluded.enabled, poll_interval_min=excluded.poll_interval_min, status=excluded.status`,
       )
-      .bind(id, feed.name, feed.url, feed.categoryHint ?? 'ALL', fromBool(enabled), feed.pollIntervalMin ?? 30, feed.etag ?? null, feed.lastModified ?? null, feed.lastOkAt ?? null, feed.lastError ?? null, feed.status ?? (enabled ? 'OK' : 'DISABLED'), feed.consecutiveFailures ?? 0, feed.nextRetryAt ?? null, feed.lastItemCount ?? 0)
+      .bind(id, feed.name, feed.url, feed.categoryHint ?? 'ALL', feed.feedType ?? 'RSS', fromBool(enabled), feed.pollIntervalMin ?? 30, feed.etag ?? null, feed.lastModified ?? null, feed.lastOkAt ?? null, feed.lastError ?? null, feed.status ?? (enabled ? 'OK' : 'DISABLED'), feed.consecutiveFailures ?? 0, feed.nextRetryAt ?? null, feed.lastItemCount ?? 0)
       .run();
     return (await this.getFeedById(id))!;
   }
@@ -456,6 +460,18 @@ export class D1DealRepository implements DealRepository {
       ...DEFAULT_APP_SETTINGS,
       ...saved,
       hideTraps: { ...DEFAULT_APP_SETTINGS.hideTraps, ...(saved.hideTraps ?? {}) },
+      qualityMode: saved.qualityMode === 'ALL' ? 'ALL' : 'STRICT',
+      minScore:
+        typeof saved.minScore === 'number' && Number.isFinite(saved.minScore)
+          ? saved.minScore
+          : DEFAULT_APP_SETTINGS.minScore,
+      includeGameExtras: Boolean(saved.includeGameExtras ?? DEFAULT_APP_SETTINGS.includeGameExtras),
+      junkBlocklist: Array.isArray(saved.junkBlocklist)
+        ? saved.junkBlocklist
+        : [...DEFAULT_APP_SETTINGS.junkBlocklist],
+      trinketBlocklist: Array.isArray(saved.trinketBlocklist)
+        ? saved.trinketBlocklist
+        : [...DEFAULT_APP_SETTINGS.trinketBlocklist],
     };
   }
   async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
@@ -464,6 +480,10 @@ export class D1DealRepository implements DealRepository {
       ...current,
       ...patch,
       hideTraps: { ...current.hideTraps, ...(patch.hideTraps ?? {}) },
+      junkBlocklist: Array.isArray(patch.junkBlocklist) ? patch.junkBlocklist : current.junkBlocklist,
+      trinketBlocklist: Array.isArray(patch.trinketBlocklist)
+        ? patch.trinketBlocklist
+        : current.trinketBlocklist,
     };
     await this.setMetaValue('app_settings', next);
     return next;

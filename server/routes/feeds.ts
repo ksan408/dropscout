@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { FeedCreateSchema, FeedPatchSchema } from '../../shared/schemas.js';
 import type { DealRepository } from '../db/repositoryTypes.js';
+import { inferFeedTypeFromUrl } from '../ingest/jsonAdapters.js';
 import { testSingleFeed } from '../ingest/poller.js';
 import { isAllowedFeedUrl } from '../ingest/urlNormalizer.js';
 import { getRouteParam, sendValidationError } from './validation.js';
@@ -24,7 +25,9 @@ export function createFeedsRouter(repo: DealRepository): Router {
       res.status(400).json({ error: allowed.reason ?? 'Feed URL is not allowed' });
       return;
     }
-    const feed = await repo.createFeed(parsed.data);
+    const feedType =
+      parsed.data.feedType === 'RSS' ? inferFeedTypeFromUrl(parsed.data.url) : parsed.data.feedType;
+    const feed = await repo.createFeed({ ...parsed.data, feedType });
     res.status(201).json({ feed });
   });
 
@@ -72,7 +75,23 @@ export function createFeedsRouter(repo: DealRepository): Router {
       res.status(404).json({ error: 'Feed not found' });
       return;
     }
-    const result = await testSingleFeed(feed.url);
+    const settings = await repo.getSettings();
+    const result = await testSingleFeed(feed, fetch, settings.includeGameExtras);
+    if (result.ok) {
+      await repo.updateFeed(feed.id, {
+        status: feed.enabled ? 'OK' : 'DISABLED',
+        lastOkAt: new Date().toISOString(),
+        lastError: null,
+        consecutiveFailures: 0,
+        nextRetryAt: null,
+        lastItemCount: result.itemCount,
+      });
+    } else {
+      await repo.updateFeed(feed.id, {
+        status: 'ERROR',
+        lastError: result.error ?? 'Feed test failed',
+      });
+    }
     res.json(result);
   });
 

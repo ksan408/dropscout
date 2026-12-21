@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS feed_configs (
   name TEXT NOT NULL,
   url TEXT NOT NULL UNIQUE,
   category_hint TEXT NOT NULL DEFAULT 'ALL',
+  feed_type TEXT NOT NULL DEFAULT 'RSS',
   enabled INTEGER NOT NULL DEFAULT 1,
   poll_interval_min INTEGER NOT NULL DEFAULT 30,
   etag TEXT,

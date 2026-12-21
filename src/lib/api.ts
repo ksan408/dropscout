@@ -88,6 +88,8 @@ export function fetchDeals(filter: DealQueryFilter = {}): Promise<DealsResponse>
       .map(([flag]) => flag);
     params.set('hideTraps', active.length > 0 ? active.join(',') : 'none');
   }
+  if (filter.minScore !== undefined) params.set('minScore', String(filter.minScore));
+  if (filter.qualityMode) params.set('qualityMode', filter.qualityMode);
   if (filter.limit) params.set('limit', String(filter.limit));
   if (filter.offset) params.set('offset', String(filter.offset));
   const qs = params.toString();
@@ -130,6 +132,7 @@ export function createFeed(body: {
   name: string;
   url: string;
   categoryHint: FeedConfig['categoryHint'];
+  feedType?: FeedConfig['feedType'];
   pollIntervalMin: number;
   enabled: boolean;
 }): Promise<{ feed: FeedConfig }> {
@@ -138,7 +141,7 @@ export function createFeed(body: {
 
 export function patchFeed(
   id: string,
-  patch: Partial<Pick<FeedConfig, 'name' | 'url' | 'categoryHint' | 'pollIntervalMin' | 'enabled'>>,
+  patch: Partial<Pick<FeedConfig, 'name' | 'url' | 'categoryHint' | 'feedType' | 'pollIntervalMin' | 'enabled'>>,
 ): Promise<{ feed: FeedConfig }> {
   return requestJson(`/api/feeds/${encodeURIComponent(id)}`, {
     method: 'PATCH',

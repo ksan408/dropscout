@@ -8,12 +8,14 @@ import {
   type AppSettings,
   type FeedCategoryHint,
   type FeedConfig,
+  type FeedType,
   type TrapFlag,
   type WatchRule,
   type WatchRuleMode,
   type WebhookType,
 } from '../lib/types.js';
 import { WatchFeedsSection } from './WatchFeedsSection.js';
+import { WatchQualitySection } from './WatchQualitySection.js';
 
 interface WatchViewProps {
   settings: AppSettings;
@@ -24,7 +26,13 @@ interface WatchViewProps {
   onSyncNow: () => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onToggleTrap: (flag: TrapFlag) => void;
-  onAddFeed: (data: { name: string; url: string; categoryHint: FeedCategoryHint; pollIntervalMin: number }) => Promise<void>;
+  onAddFeed: (data: {
+    name: string;
+    url: string;
+    categoryHint: FeedCategoryHint;
+    feedType?: FeedType;
+    pollIntervalMin: number;
+  }) => Promise<void>;
   onToggleFeed: (feed: FeedConfig) => void;
   onDeleteFeed: (id: string) => void;
   onTestFeed: (id: string) => Promise<void>;
@@ -111,6 +119,9 @@ export function WatchView({
           <span>{settings.theme === 'dark' ? 'Matte Light' : 'Matte Dark'}</span>
         </button>
       </div>
+
+      {/* Quality Mode & Anti-Junk Gate */}
+      <WatchQualitySection settings={settings} onUpdateSettings={onUpdateSettings} />
 
       {/* Watchlist Keywords */}
       <section className="rounded-xl border p-4 space-y-3" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-subtle)' }}>

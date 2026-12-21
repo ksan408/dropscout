@@ -19,7 +19,7 @@ function extractTagContent(block: string, tagName: string): string {
 }
 
 function extractAtomLink(block: string): string {
-  const linkTags = block.match(/<link\b[^>]*\/?>/gi) ?? [];
+  const linkTags = block.match(/<(?:atom:)?link\b[^>]*\/?>/gi) ?? [];
   let fallback = '';
   for (const tag of linkTags) {
     const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(tag);
@@ -52,12 +52,26 @@ function decodeBasicXmlEntities(text: string): string {
 }
 
 function isFeedXmlLike(xml: string): boolean {
-  return /<(?:rss|feed|rdf:RDF|channel|item|entry)\b/i.test(xml);
+  return /<(?:rss|feed|rdf:RDF|channel|item|entry)\b/i.test(xml.slice(0, 4096));
+}
+
+function isHtmlChallengePage(raw: string): boolean {
+  const head = raw.slice(0, 2048);
+  return (
+    /(?:<!doctype\s+html|<html\b)/i.test(head) &&
+    /just a moment|cf-challenge|cloudflare|attention required|enable javascript/i.test(head)
+  );
 }
 
 export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
   const trimmed = xml.trim();
-  if (!trimmed || !isFeedXmlLike(trimmed)) {
+  if (!trimmed) {
+    throw new Error('Response body was empty');
+  }
+  if (isHtmlChallengePage(trimmed)) {
+    throw new Error('Blocked by site anti-bot / Cloudflare HTML challenge');
+  }
+  if (!isFeedXmlLike(trimmed)) {
     throw new Error('Response is not valid RSS or Atom XML');
   }
 

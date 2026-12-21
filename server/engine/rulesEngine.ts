@@ -12,6 +12,13 @@ import { sanitizeHtmlToText, sanitizeTitle, sanitizeUrl } from '../ingest/saniti
 import { normalizeDealUrl } from '../ingest/urlNormalizer.js';
 import { extractPromoCode } from './codeExtractor.js';
 import { extractPricing, inferMerchant, type ParsedPricing } from './dealMetadata.js';
+import {
+  extractPricePerRound,
+  getSourceTrustScoreDelta,
+  getSourceTrustTier,
+  isGearOrTechDeal,
+  isNonDealTechArticle,
+} from './qualityGate.js';
 import { detectTraps } from './trapDetector.js';
 
 export { extractPricing, inferMerchant, type ParsedPricing };
@@ -38,6 +45,14 @@ export interface RawFeedItemInput {
   rawUrl: string;
   publishedAt?: string;
   nowMs?: number;
+  forcedLane?: DealLane;
+  forcedSubCategory?: DealSubCategory;
+  forcedMerchant?: string;
+  forcedSalePrice?: number | null;
+  forcedOrigPrice?: number | null;
+  forcedDiscountPct?: number | null;
+  forcedValueLabel?: string;
+  expiresAt?: string | null;
 }
 
 const NO_PURCHASE_RE = /\bno\s+purchase\s+(?:req(?:uired)?|necessary)\b/i;
@@ -98,6 +113,7 @@ export function classifySubCategory(
   title: string,
   summary: string,
   merchant: string,
+  categoryHint?: FeedCategoryHint,
 ): DealSubCategory {
   const text = `${merchant} ${title} ${summary}`;
   if (/\b(gift\s*card|store credit|statement credit|cash\s*back|gc\b|reward credit|rebate credit)\b/i.test(text)) {
@@ -117,8 +133,11 @@ export function classifySubCategory(
   ) {
     return 'DIGITAL';
   }
+  if (isGearOrTechDeal(text, categoryHint)) {
+    return 'GEAR_TECH';
+  }
   if (
-    /\b(sample|free shipping|mail|phone|charger|ssd|keyboard|shoe|shoes|apparel|shirt|jacket|treat|dog|cat|household|detergent|bottle|mug|sticker|merch)\b/i.test(
+    /\b(sample|free shipping|mail|phone|charger|keyboard|shoe|shoes|apparel|shirt|jacket|treat|dog|cat|household|detergent|bottle|mug|sticker|merch)\b/i.test(
       text,
     )
   ) {
@@ -131,12 +150,14 @@ export function classifySubCategory(
 
 export function computeRuleScore(params: {
   lane: DealLane;
+  subCategory?: DealSubCategory;
   discountPct: number | null;
   salePrice: number | null;
   promoCodeConfidence: PromoConfidence;
   trapFlags: TrapFlag[];
   seenCount: number;
   ageHours: number;
+  sourceTrustDelta?: number;
 }): number {
   const baseByLane: Record<DealLane, number> = {
     FREEBIE: 7.4,
@@ -149,11 +170,19 @@ export function computeRuleScore(params: {
   if (params.discountPct !== null) {
     if (params.discountPct >= 80) score += 1.0;
     else if (params.discountPct >= 50) score += 0.6;
+    else if (params.discountPct >= 35) score += 0.5;
     else if (params.discountPct >= 25) score += 0.2;
+  }
+  if (
+    params.subCategory === 'GEAR_TECH' &&
+    (params.salePrice !== null || (params.discountPct !== null && params.discountPct >= 20))
+  ) {
+    score += 0.6;
   }
   if (params.promoCodeConfidence === 'HIGH') score += 0.6;
   else if (params.promoCodeConfidence === 'MED') score += 0.25;
   score += Math.min(1.5, Math.max(0, params.seenCount - 1) * 0.6);
+  score += params.sourceTrustDelta ?? 0;
 
   const penalties: Partial<Record<TrapFlag, number>> = {
     EXPIRED: 5.0,
@@ -190,33 +219,67 @@ export function evaluateRawItem(
   const canonicalUrl = safeUrl ? normalizeDealUrl(safeUrl) : null;
   if (!cleanTitle || !safeUrl || !canonicalUrl) return null;
 
+  // Reject non-deal tech news/editorial articles at ingest
+  if (isNonDealTechArticle(cleanTitle, input.feedName, input.feedCategoryHint)) {
+    return null;
+  }
+
   const sanitizedSummary = sanitizeHtmlToText(input.rawSummary ?? '', 800);
   const combined = `${cleanTitle} ${sanitizedSummary}`;
   const codeResult = extractPromoCode(combined);
   const prePricing = extractPricing(combined);
-  const lane = classifyLane(cleanTitle, sanitizedSummary, {
-    categoryHint: input.feedCategoryHint,
-    discountPct: prePricing.discountPct,
-    hasPromoCode: codeResult.confidence === 'HIGH',
-  });
-  const pricing = extractPricing(combined, lane);
-  const merchant = inferMerchant(cleanTitle, canonicalUrl);
-  const subCategory = classifySubCategory(lane, cleanTitle, sanitizedSummary, merchant);
+  const lane =
+    input.forcedLane ??
+    classifyLane(cleanTitle, sanitizedSummary, {
+      categoryHint: input.feedCategoryHint,
+      discountPct: input.forcedDiscountPct ?? prePricing.discountPct,
+      hasPromoCode: codeResult.confidence === 'HIGH',
+    });
+  const extractedPricing = extractPricing(combined, lane);
+  const salePrice = input.forcedSalePrice !== undefined ? input.forcedSalePrice : extractedPricing.salePrice;
+  const origPrice = input.forcedOrigPrice !== undefined ? input.forcedOrigPrice : extractedPricing.origPrice;
+  const discountPct = input.forcedDiscountPct !== undefined ? input.forcedDiscountPct : extractedPricing.discountPct;
+  let valueLabel = input.forcedValueLabel ?? extractedPricing.valueLabel;
+
+  const merchant = input.forcedMerchant || inferMerchant(cleanTitle, canonicalUrl);
+  const subCategory =
+    input.forcedSubCategory ??
+    classifySubCategory(lane, cleanTitle, sanitizedSummary, merchant, input.feedCategoryHint);
   const traps = detectTraps(combined, lane);
+
+  if (
+    (subCategory === 'GEAR_TECH' ||
+      input.feedCategoryHint === 'GEAR' ||
+      /gun\.deals/i.test(input.feedName)) &&
+    !valueLabel.includes('/rd')
+  ) {
+    const cpr = extractPricePerRound(cleanTitle, salePrice);
+    if (cpr) {
+      valueLabel = valueLabel ? `${valueLabel} · ${cpr.label}` : cpr.label;
+    }
+  }
 
   const nowMs = input.nowMs ?? Date.now();
   const parsedPub = input.publishedAt ? Date.parse(input.publishedAt) : NaN;
   const pubIso = Number.isFinite(parsedPub) ? new Date(parsedPub).toISOString() : new Date(nowMs).toISOString();
   const ageHours = Math.max(0, (nowMs - Date.parse(pubIso)) / 3_600_000);
 
+  const trustTier = getSourceTrustTier(input.feedId || input.feedName);
+  const sourceTrustDelta =
+    trustTier !== 'STANDARD'
+      ? getSourceTrustScoreDelta(trustTier)
+      : getSourceTrustScoreDelta(getSourceTrustTier(input.feedName));
+
   const ruleScore = computeRuleScore({
     lane,
-    discountPct: pricing.discountPct,
-    salePrice: pricing.salePrice,
+    subCategory,
+    discountPct,
+    salePrice,
     promoCodeConfidence: codeResult.confidence,
     trapFlags: traps.trapFlags,
     seenCount: 1,
     ageHours,
+    sourceTrustDelta,
   });
   const { finalScore } = computeWatchAdjustedScore(
     { ruleScore, aiScore: null, cleanTitle, merchant, sanitizedSummary },
@@ -236,10 +299,10 @@ export function evaluateRawItem(
     sanitizedSummary,
     lane,
     subCategory,
-    salePrice: pricing.salePrice,
-    origPrice: pricing.origPrice,
-    discountPct: pricing.discountPct,
-    valueLabel: pricing.valueLabel,
+    salePrice,
+    origPrice,
+    discountPct,
+    valueLabel,
     promoCode: codeResult.code,
     promoCodeConfidence: codeResult.confidence,
     trapFlags: traps.trapFlags,
@@ -252,7 +315,7 @@ export function evaluateRawItem(
     heatScore,
     firstSeenAt: pubIso,
     lastSeenAt: pubIso,
-    expiresAt: null,
+    expiresAt: input.expiresAt ?? null,
     isExpired: traps.isExpired,
     sources: [
       {

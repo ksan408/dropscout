@@ -1,14 +1,20 @@
 import Parser from 'rss-parser';
-import type { DealWithSources, FeedConfig, SyncSummary } from '../../shared/types.js';
+import type { DealWithSources, FeedConfig, FeedType, SyncSummary } from '../../shared/types.js';
 import { dispatchAlertsForDeals } from '../alerts/notifier.js';
 import type { AppConfig } from '../config.js';
 import type { DealRepository } from '../db/repositoryTypes.js';
 import { enrichTopDeals } from '../engine/aiEnricher.js';
 import { findDuplicateDeal, mergeDealHit } from '../engine/deduper.js';
-import { evaluateRawItem } from '../engine/rulesEngine.js';
+import { evaluateRawItem, type RawFeedItemInput } from '../engine/rulesEngine.js';
+import {
+  fetchCheapSharkDeals,
+  fetchGamerPowerDeals,
+  inferFeedTypeFromUrl,
+  testJsonFeed,
+} from './jsonAdapters.js';
 import { extractHostname, isAllowedFeedUrl } from './urlNormalizer.js';
 
-export const FEED_USER_AGENT = 'DropScout/1.0 (+https://dropscout.local; personal-rss-reader)';
+export const FEED_USER_AGENT = 'DropScout/1.0 (+https://dropscout.local; deal-aggregator)';
 const FETCH_TIMEOUT_MS = 10_000;
 const GLOBAL_CONCURRENCY = 3;
 const PER_HOST_SPACING_MS = 1_500;
@@ -111,9 +117,20 @@ async function fetchFeedXml(
 }
 
 export async function testSingleFeed(
-  url: string,
+  feedOrUrl: string | Pick<FeedConfig, 'url' | 'feedType'>,
   fetchFn: typeof fetch = fetch,
+  includeExtras = false,
 ): Promise<{ ok: boolean; statusCode?: number; itemCount: number; sampleTitles: string[]; error?: string }> {
+  const url = typeof feedOrUrl === 'string' ? feedOrUrl : feedOrUrl.url;
+  const resolvedType: FeedType =
+    typeof feedOrUrl === 'string'
+      ? inferFeedTypeFromUrl(url)
+      : feedOrUrl.feedType ?? inferFeedTypeFromUrl(url);
+
+  if (resolvedType === 'JSON_GAMERPOWER' || resolvedType === 'JSON_CHEAPSHARK') {
+    return testJsonFeed(resolvedType, url, fetchFn, includeExtras);
+  }
+
   try {
     const fetched = await fetchFeedXml(url, {}, fetchFn);
     const parsed = await parser.parseString(fetched.xml);
@@ -197,15 +214,18 @@ export class SyncCoordinator {
   private async executeSync(opts: { feedId?: string; force?: boolean }): Promise<SyncSummary> {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
-    const allFeeds = await this.repo.listFeeds();
-    const targets = opts.feedId
-      ? allFeeds.filter((f) => f.id === opts.feedId && f.enabled)
-      : allFeeds.filter((f) => this.isFeedDue(f, nowMs, opts.force ?? true));
-
-    const [watchRules, recentDeals] = await Promise.all([
+    const [allFeeds, settings, watchRules, recentDeals] = await Promise.all([
+      this.repo.listFeeds(),
+      this.repo.getSettings(),
       this.repo.listWatchRules(),
       this.repo.findRecentDeals(new Date(nowMs - 48 * 3_600_000).toISOString()),
     ]);
+    const targets = opts.feedId
+      ? allFeeds.filter((f) => f.id === opts.feedId && f.enabled)
+      : allFeeds
+          .filter((f) => this.isFeedDue(f, nowMs, opts.force ?? true))
+          .sort((a, b) => (a.consecutiveFailures > 0 ? 1 : 0) - (b.consecutiveFailures > 0 ? 1 : 0));
+
     const pool: DealWithSources[] = [...recentDeals];
     const touchedDeals: DealWithSources[] = [];
 
@@ -218,38 +238,61 @@ export class SyncCoordinator {
       while (cursor < targets.length) {
         const feed = targets[cursor++];
         try {
-          const fetched = await this.runWithHostPacing(feed.url, () =>
-            fetchFeedXml(feed.url, { etag: feed.etag, lastModified: feed.lastModified }, this.fetchFn),
-          );
-          if (fetched.notModified) {
-            await this.repo.updateFeed(feed.id, {
-              status: 'OK',
-              lastOkAt: nowIso,
-              lastError: null,
-              consecutiveFailures: 0,
-              nextRetryAt: null,
-            });
-            continue;
-          }
-          const parsed = await parser.parseString(fetched.xml);
-          const items = (parsed.items ?? []).slice(0, 40);
-          for (const item of items) {
-            const rawUrl = item.link ?? item.guid ?? '';
-            const rawTitle = item.title ?? '';
-            if (!rawUrl || !rawTitle) continue;
-            const candidate = evaluateRawItem(
-              {
+          let rawInputs: RawFeedItemInput[] = [];
+          let etag = feed.etag;
+          let lastModified = feed.lastModified;
+          const effectiveType: FeedType =
+            feed.feedType === 'RSS' ? inferFeedTypeFromUrl(feed.url) : feed.feedType;
+
+          if (effectiveType === 'JSON_GAMERPOWER') {
+            const res = await this.runWithHostPacing(feed.url, () =>
+              fetchGamerPowerDeals(feed, {
+                includeExtras: settings.includeGameExtras,
+                maxItems: 40,
+                nowMs,
+                fetchFn: this.fetchFn,
+              }),
+            );
+            rawInputs = res.items;
+          } else if (effectiveType === 'JSON_CHEAPSHARK') {
+            const res = await this.runWithHostPacing(feed.url, () =>
+              fetchCheapSharkDeals(feed, { maxItems: 40, nowMs, fetchFn: this.fetchFn }),
+            );
+            rawInputs = res.items;
+          } else {
+            const fetched = await this.runWithHostPacing(feed.url, () =>
+              fetchFeedXml(feed.url, { etag: feed.etag, lastModified: feed.lastModified }, this.fetchFn),
+            );
+            if (fetched.notModified) {
+              await this.repo.updateFeed(feed.id, {
+                status: 'OK',
+                lastOkAt: nowIso,
+                lastError: null,
+                consecutiveFailures: 0,
+                nextRetryAt: null,
+              });
+              continue;
+            }
+            etag = fetched.etag;
+            lastModified = fetched.lastModified;
+            const parsed = await parser.parseString(fetched.xml);
+            const items = (parsed.items ?? []).slice(0, 40);
+            rawInputs = items
+              .map((item) => ({
                 feedId: feed.id,
                 feedName: feed.name,
                 feedCategoryHint: feed.categoryHint,
-                rawTitle,
+                rawTitle: item.title ?? '',
                 rawSummary: item.contentSnippet ?? item.content ?? item.summary ?? '',
-                rawUrl,
+                rawUrl: item.link ?? item.guid ?? '',
                 publishedAt: item.isoDate ?? item.pubDate,
                 nowMs,
-              },
-              watchRules,
-            );
+              }))
+              .filter((i) => i.rawUrl && i.rawTitle);
+          }
+
+          for (const input of rawInputs) {
+            const candidate = evaluateRawItem(input, watchRules);
             if (!candidate) continue;
 
             const dup = findDuplicateDeal(candidate, pool, 48);
@@ -269,14 +312,14 @@ export class SyncCoordinator {
             }
           }
           await this.repo.updateFeed(feed.id, {
-            etag: fetched.etag,
-            lastModified: fetched.lastModified,
+            etag,
+            lastModified,
             lastOkAt: nowIso,
             lastError: null,
             status: 'OK',
             consecutiveFailures: 0,
             nextRetryAt: null,
-            lastItemCount: items.length,
+            lastItemCount: rawInputs.length,
           });
         } catch (err) {
           errors += 1;

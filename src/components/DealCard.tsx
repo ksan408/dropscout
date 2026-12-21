@@ -71,6 +71,14 @@ export function DealCard({
           >
             {deal.finalScore.toFixed(1)}
           </span>
+          {deal.subCategory === 'GEAR_TECH' && (
+            <span
+              className="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide"
+              style={{ backgroundColor: 'var(--lane-bogo-bg)', color: 'var(--lane-bogo-text)' }}
+            >
+              Gear/Tech
+            </span>
+          )}
           {deal.seenCount >= 2 && (
             <span
               className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium tabular-nums"

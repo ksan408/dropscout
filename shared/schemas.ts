@@ -6,7 +6,9 @@ import {
   DEAL_SUB_CATEGORIES,
   FEED_CATEGORY_HINTS,
   FEED_STATUSES,
+  FEED_TYPES,
   PROMO_CONFIDENCES,
+  QUALITY_MODES,
   THEME_MODES,
   TRAP_FLAGS,
   TRIAL_KINDS,
@@ -36,7 +38,9 @@ export const DealSubCategorySchema = z.enum(DEAL_SUB_CATEGORIES);
 export const PromoConfidenceSchema = z.enum(PROMO_CONFIDENCES);
 export const TrapFlagSchema = z.enum(TRAP_FLAGS);
 export const FeedStatusSchema = z.enum(FEED_STATUSES);
+export const FeedTypeSchema = z.enum(FEED_TYPES);
 export const FeedCategoryHintSchema = z.enum(FEED_CATEGORY_HINTS);
+export const QualityModeSchema = z.enum(QUALITY_MODES);
 export const TrialKindSchema = z.enum(TRIAL_KINDS);
 export const TrialStatusSchema = z.enum(TRIAL_STATUSES);
 export const WatchRuleModeSchema = z.enum(WATCH_RULE_MODES);
@@ -69,6 +73,8 @@ export const DealQuerySchema = z.object({
   savedOnly: QueryBoolSchema.optional(),
   includeDismissed: QueryBoolSchema.optional(),
   hideTraps: z.string().max(400).optional(),
+  minScore: z.coerce.number().min(0).max(10).optional(),
+  qualityMode: QualityModeSchema.optional(),
   limit: z.coerce.number().int().min(1).max(200).default(60),
   offset: z.coerce.number().int().min(0).max(5000).default(0),
 });
@@ -86,6 +92,7 @@ export const FeedCreateSchema = z.object({
   name: z.string().trim().min(1).max(80),
   url: HttpUrlSchema,
   categoryHint: FeedCategoryHintSchema.default('ALL'),
+  feedType: FeedTypeSchema.default('RSS'),
   pollIntervalMin: z.coerce.number().int().min(5).max(1440).default(30),
   enabled: z.boolean().default(true),
 });
@@ -95,6 +102,7 @@ export const FeedPatchSchema = z
     name: z.string().trim().min(1).max(80).optional(),
     url: HttpUrlSchema.optional(),
     categoryHint: FeedCategoryHintSchema.optional(),
+    feedType: FeedTypeSchema.optional(),
     pollIntervalMin: z.coerce.number().int().min(5).max(1440).optional(),
     enabled: z.boolean().optional(),
   })
@@ -159,6 +167,11 @@ export const AppSettingsSchema = z.object({
   defaultSort: DealSortSchema,
   theme: ThemeModeSchema,
   pollEnabled: z.boolean(),
+  qualityMode: QualityModeSchema,
+  minScore: z.number().min(0).max(10),
+  includeGameExtras: z.boolean(),
+  junkBlocklist: z.array(z.string().trim().min(1).max(60)).max(200),
+  trinketBlocklist: z.array(z.string().trim().min(1).max(60)).max(100),
   webhookType: WebhookTypeSchema,
   webhookUrl: WebhookUrlSchema,
   webhookMinScore: z.number().min(0).max(10),
@@ -232,6 +245,7 @@ export const BackupPayloadSchema = z.object({
     .array(
       FeedCreateSchema.extend({
         id: z.string().min(1).max(120),
+        feedType: FeedTypeSchema.default('RSS'),
         etag: z.string().max(300).nullable().optional().transform((v) => v ?? null),
         lastModified: z.string().max(200).nullable().optional().transform((v) => v ?? null),
         lastOkAt: z.string().max(40).nullable().optional().transform((v) => v ?? null),
@@ -253,7 +267,14 @@ export const BackupPayloadSchema = z.object({
     .max(500)
     .default([]),
   settings: AppSettingsSchema.omit({ webhookUrl: true })
-    .extend({ webhookUrl: WebhookUrlSchema.optional() })
+    .extend({
+      webhookUrl: WebhookUrlSchema.optional(),
+      qualityMode: QualityModeSchema.optional(),
+      minScore: z.number().min(0).max(10).optional(),
+      includeGameExtras: z.boolean().optional(),
+      junkBlocklist: z.array(z.string().trim().min(1).max(60)).max(200).optional(),
+      trinketBlocklist: z.array(z.string().trim().min(1).max(60)).max(100).optional(),
+    })
     .optional(),
 });
 

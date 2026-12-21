@@ -5,13 +5,21 @@ import { EmptyState } from '../components/EmptyState.js';
 import { LaneChips } from '../components/LaneChips.js';
 import { useDeals } from '../hooks/useDeals.js';
 import { useViewport } from '../hooks/useViewport.js';
-import type { DealLane, DealSort, DealWithSources, HideTrapsConfig } from '../lib/types.js';
+import type {
+  DealLane,
+  DealSort,
+  DealWithSources,
+  HideTrapsConfig,
+  QualityMode,
+} from '../lib/types.js';
 
 interface FeedViewProps {
   searchQuery: string;
   sort: DealSort;
   onChangeSort: (sort: DealSort) => void;
   hideTraps: HideTrapsConfig;
+  qualityMode: QualityMode;
+  minScore: number;
   savedOnly: boolean;
   includeDismissed: boolean;
   syncTick: number;
@@ -30,6 +38,8 @@ export function FeedView({
   sort,
   onChangeSort,
   hideTraps,
+  qualityMode,
+  minScore,
   savedOnly,
   includeDismissed,
   syncTick,
@@ -44,6 +54,7 @@ export function FeedView({
 }: FeedViewProps) {
   const { isDesktop } = useViewport();
   const [selectedLane, setSelectedLane] = useState<DealLane | 'ALL'>('ALL');
+  const [gearTechOnly, setGearTechOnly] = useState(false);
   const [selectedDeal, setSelectedDeal] = useState<DealWithSources | null>(null);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
 
@@ -51,11 +62,14 @@ export function FeedView({
     useDeals(
       {
         lane: selectedLane === 'ALL' ? undefined : selectedLane,
+        subCategory: gearTechOnly ? 'GEAR_TECH' : undefined,
         sort,
         q: searchQuery || undefined,
         savedOnly: savedOnly || undefined,
         includeDismissed: includeDismissed || undefined,
         hideTraps,
+        qualityMode,
+        minScore,
         limit: 80,
       },
       onApiStatus,
@@ -96,6 +110,8 @@ export function FeedView({
         sort={sort}
         onChangeSort={onChangeSort}
         countsByLane={countsByLane}
+        gearTechOnly={gearTechOnly}
+        onToggleGearTech={() => setGearTechOnly((v) => !v)}
       />
 
       <div className="p-3 md:flex md:items-start md:gap-4 md:p-4">

@@ -124,7 +124,7 @@ export function DealDetailPane({
       {/* Title & pricing */}
       <div>
         <p className="text-xs font-medium uppercase tracking-wider" style={{ color: 'var(--text-secondary)' }}>
-          {sanitizeDisplayText(deal.merchant)} · {deal.subCategory}
+          {sanitizeDisplayText(deal.merchant)} · {deal.subCategory === 'GEAR_TECH' ? 'Gear & Tech' : deal.subCategory}
         </p>
         <h2 className="mt-1 text-lg font-semibold leading-snug break-words" style={{ color: 'var(--text-primary)' }}>
           {sanitizeDisplayText(deal.cleanTitle)}
