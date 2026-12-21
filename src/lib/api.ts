@@ -23,21 +23,46 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
       ...(init?.headers ?? {}),
     },
   });
-  const text = await res.text();
-  let data: unknown = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = null;
-  }
+  const contentType = res.headers.get('content-type')?.toLowerCase() ?? '';
+  const isJson = contentType.includes('application/json') || contentType.includes('+json');
+
   if (!res.ok) {
-    const errObj = data as { error?: string; message?: string; issues?: Array<{ message: string }> } | null;
-    const msg =
-      errObj?.error ||
-      errObj?.message ||
-      errObj?.issues?.[0]?.message ||
-      `Request failed (${res.status})`;
-    throw new Error(msg);
+    if (isJson) {
+      try {
+        const errObj = (await res.json()) as {
+          error?: string;
+          message?: string;
+          issues?: Array<{ message: string }>;
+        } | null;
+        const msg =
+          errObj?.error ||
+          errObj?.message ||
+          errObj?.issues?.[0]?.message ||
+          `Request failed (${res.status})`;
+        throw new Error(msg);
+      } catch (err) {
+        if (err instanceof Error && !err.message.startsWith('Unexpected')) {
+          throw err;
+        }
+      }
+    }
+    throw new Error(`Request failed (${res.status})`);
+  }
+
+  if (!isJson) {
+    throw new Error(
+      `Expected JSON from ${url}, received ${contentType || 'unknown content-type'} (API backend may be unavailable)`,
+    );
+  }
+
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new Error(`Invalid JSON response from ${url}`);
+  }
+  if (data === null || data === undefined) {
+    throw new Error(`Invalid JSON response from ${url}`);
   }
   return data as T;
 }

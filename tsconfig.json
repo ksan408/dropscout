@@ -13,5 +13,5 @@
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true
   },
-  "include": ["src", "shared", "tests", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "shared", "worker", "tests", "vite.config.ts", "vitest.config.ts"]
 }

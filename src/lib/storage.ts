@@ -30,7 +30,7 @@ export async function cacheGet<T>(key: string, fallback: T): Promise<T> {
         req.onsuccess = () => resolve(req.result as T | undefined);
         req.onerror = () => resolve(undefined);
       });
-      if (value !== undefined) return value;
+      if (value !== undefined && value !== null) return value;
     } catch {
       // fall through to localStorage
     } finally {
@@ -39,7 +39,9 @@ export async function cacheGet<T>(key: string, fallback: T): Promise<T> {
   }
   try {
     const raw = localStorage.getItem(`dropscout:${key}`);
-    return raw ? (JSON.parse(raw) as T) : fallback;
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as T | null | undefined;
+    return parsed !== undefined && parsed !== null ? parsed : fallback;
   } catch {
     return fallback;
   }

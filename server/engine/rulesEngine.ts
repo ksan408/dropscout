@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import type {
   DealLane,
   DealSubCategory,
@@ -16,6 +15,19 @@ import { extractPricing, inferMerchant, type ParsedPricing } from './dealMetadat
 import { detectTraps } from './trapDetector.js';
 
 export { extractPricing, inferMerchant, type ParsedPricing };
+
+function stableHashHex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + i;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
 
 export interface RawFeedItemInput {
   feedId: string;
@@ -211,12 +223,8 @@ export function evaluateRawItem(
     watchRules,
   );
   const heatScore = computeHeatScore(finalScore, 1, ageHours);
-  const hash = crypto.createHash('sha256').update(canonicalUrl).digest('hex').slice(0, 16);
-  const sourceId = crypto
-    .createHash('sha256')
-    .update(`${input.feedId}::${safeUrl}`)
-    .digest('hex')
-    .slice(0, 16);
+  const hash = stableHashHex(canonicalUrl);
+  const sourceId = stableHashHex(`${input.feedId}::${safeUrl}`);
 
   return {
     id: `deal-${hash}`,

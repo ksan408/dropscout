@@ -1,0 +1,301 @@
+import { AI_PROVIDERS, type AiProvider, type AiStatus, type DealWithSources, type FeedConfig, type SyncSummary } from '../shared/types.js';
+import { dispatchAlertsForDeals } from '../server/alerts/notifier.js';
+import type { AppConfig } from '../server/config.js';
+import type { AssetsFetcherLike, D1DatabaseLike } from '../server/db/d1Types.js';
+import type { DealRepository } from '../server/db/repositoryTypes.js';
+import { enrichTopDeals } from '../server/engine/aiEnricher.js';
+import { findDuplicateDeal, mergeDealHit } from '../server/engine/deduper.js';
+import { evaluateRawItem } from '../server/engine/rulesEngine.js';
+import { STARTER_FEEDS } from '../server/ingest/defaultFeeds.js';
+import { parseFeedXml } from '../server/ingest/feedXml.js';
+import { isAllowedFeedUrl } from '../server/ingest/urlNormalizer.js';
+
+export interface WorkerEnv {
+  DB: D1DatabaseLike;
+  ASSETS: AssetsFetcherLike;
+  AI_PROVIDER?: string;
+  OLLAMA_BASE_URL?: string;
+  OLLAMA_MODEL?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
+  NTFY_TOPIC_URL?: string;
+  DISCORD_WEBHOOK_URL?: string;
+}
+
+const FEED_USER_AGENT = 'DropScout/1.0 (+https://dropscout.local; cloudflare-worker-rss)';
+const FETCH_TIMEOUT_MS = 8_000;
+const BACKOFF_MINUTES = [15, 30, 60, 120] as const;
+
+export function buildWorkerConfig(env: WorkerEnv): AppConfig {
+  const rawProvider = (env.AI_PROVIDER ?? 'OFF').trim().toUpperCase();
+  const aiProvider: AiProvider = (AI_PROVIDERS as readonly string[]).includes(rawProvider)
+    ? (rawProvider as AiProvider)
+    : 'OFF';
+  return {
+    port: 0,
+    host: '',
+    dataDir: '',
+    dbPath: '',
+    aiProvider,
+    ollamaBaseUrl: (env.OLLAMA_BASE_URL ?? 'http://localhost:11434').trim(),
+    ollamaModel: (env.OLLAMA_MODEL ?? 'llama3.2').trim(),
+    geminiApiKey: (env.GEMINI_API_KEY ?? '').trim(),
+    geminiModel: (env.GEMINI_MODEL ?? 'gemini-2.5-flash').trim(),
+    defaultNtfyUrl: (env.NTFY_TOPIC_URL ?? '').trim(),
+    defaultDiscordUrl: (env.DISCORD_WEBHOOK_URL ?? '').trim(),
+  };
+}
+
+export function getWorkerPublicAiStatus(config: AppConfig): AiStatus {
+  if (config.aiProvider === 'OLLAMA') {
+    return { provider: 'OLLAMA', configured: Boolean(config.ollamaBaseUrl), model: config.ollamaModel };
+  }
+  if (config.aiProvider === 'GEMINI') {
+    return { provider: 'GEMINI', configured: config.geminiApiKey.length > 0, model: config.geminiModel };
+  }
+  return { provider: 'OFF', configured: false, model: null };
+}
+
+function formatError(err: unknown): string {
+  if (err instanceof Error) {
+    return err.name === 'AbortError' ? 'Timed out after 8s' : err.message.slice(0, 240);
+  }
+  return String(err).slice(0, 240);
+}
+
+function parseRetryAfterMs(res: Response, failures: number): number {
+  const retryAfter = res.headers.get('retry-after');
+  if (retryAfter) {
+    const secs = Number(retryAfter);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.min(120 * 60_000, Math.max(60_000, secs * 1000));
+    }
+    const dateMs = Date.parse(retryAfter);
+    if (Number.isFinite(dateMs)) {
+      return Math.min(120 * 60_000, Math.max(60_000, dateMs - Date.now()));
+    }
+  }
+  const idx = Math.min(BACKOFF_MINUTES.length - 1, Math.max(0, failures - 1));
+  return BACKOFF_MINUTES[idx] * 60_000;
+}
+
+async function fetchXml(
+  url: string,
+  conditional: { etag?: string | null; lastModified?: string | null },
+  fetchFn: typeof fetch,
+) {
+  const guard = isAllowedFeedUrl(url);
+  if (!guard.ok) throw new Error(guard.reason ?? 'Blocked feed URL');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const headers: Record<string, string> = {
+      'User-Agent': FEED_USER_AGENT,
+      Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.5',
+    };
+    if (conditional.etag) headers['If-None-Match'] = conditional.etag;
+    if (conditional.lastModified) headers['If-Modified-Since'] = conditional.lastModified;
+
+    const res = await fetchFn(url, { headers, redirect: 'follow', signal: controller.signal });
+    if (res.url && !isAllowedFeedUrl(res.url).ok) {
+      throw new Error('Feed redirect target blocked (private/loopback host)');
+    }
+    if (res.status === 304) {
+      return {
+        notModified: true,
+        statusCode: 304,
+        xml: '',
+        etag: res.headers.get('etag') ?? conditional.etag ?? null,
+        lastModified: res.headers.get('last-modified') ?? conditional.lastModified ?? null,
+        res,
+      };
+    }
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status} ${res.statusText}`.trim()) as Error & {
+        statusCode?: number;
+        response?: Response;
+      };
+      err.statusCode = res.status;
+      err.response = res;
+      throw err;
+    }
+    return {
+      notModified: false,
+      statusCode: res.status,
+      xml: await res.text(),
+      etag: res.headers.get('etag'),
+      lastModified: res.headers.get('last-modified'),
+      res,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function ensureStarterFeeds(repo: DealRepository): Promise<void> {
+  const feeds = await repo.listFeeds();
+  if (feeds.length > 0) return;
+  for (const feed of STARTER_FEEDS) {
+    await repo.upsertFeed(feed);
+  }
+}
+
+export async function testSingleFeedWorker(url: string, fetchFn: typeof fetch = fetch) {
+  try {
+    const fetched = await fetchXml(url, {}, fetchFn);
+    const items = parseFeedXml(fetched.xml, 10);
+    return {
+      ok: true,
+      statusCode: fetched.statusCode,
+      itemCount: items.length,
+      sampleTitles: items.slice(0, 5).map((i) => i.title),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      statusCode: (err as { statusCode?: number }).statusCode,
+      itemCount: 0,
+      sampleTitles: [] as string[],
+      error: formatError(err),
+    };
+  }
+}
+
+function isFeedDue(feed: FeedConfig, nowMs: number, force: boolean): boolean {
+  if (!feed.enabled) return false;
+  if (force) return true;
+  if (feed.nextRetryAt && Date.parse(feed.nextRetryAt) > nowMs) return false;
+  if (!feed.lastOkAt) return true;
+  return nowMs - Date.parse(feed.lastOkAt) >= feed.pollIntervalMin * 60_000;
+}
+
+export async function syncFeedsWorker(
+  repo: DealRepository,
+  env: WorkerEnv,
+  opts: {
+    feedId?: string;
+    force?: boolean;
+    maxFeeds?: number;
+    maxItemsPerFeed?: number;
+    runAi?: boolean;
+    fetchFn?: typeof fetch;
+  } = {},
+): Promise<SyncSummary> {
+  const fetchFn = opts.fetchFn ?? fetch;
+  const config = buildWorkerConfig(env);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  await ensureStarterFeeds(repo);
+  const allFeeds = await repo.listFeeds();
+  const eligible = opts.feedId
+    ? allFeeds.filter((f) => f.id === opts.feedId && f.enabled)
+    : allFeeds
+        .filter((f) => isFeedDue(f, nowMs, opts.force ?? true))
+        .sort((a, b) => (a.lastOkAt ?? '').localeCompare(b.lastOkAt ?? ''));
+  const targets = opts.maxFeeds ? eligible.slice(0, opts.maxFeeds) : eligible;
+  const maxItems = opts.maxItemsPerFeed ?? 20;
+
+  const [watchRules, recentDeals] = await Promise.all([
+    repo.listWatchRules(),
+    repo.findRecentDeals(new Date(nowMs - 48 * 3_600_000).toISOString()),
+  ]);
+  const pool: DealWithSources[] = [...recentDeals];
+  const touched: DealWithSources[] = [];
+
+  let added = 0;
+  let merged = 0;
+  let errors = 0;
+
+  for (const feed of targets) {
+    try {
+      const fetched = await fetchXml(feed.url, { etag: feed.etag, lastModified: feed.lastModified }, fetchFn);
+      if (fetched.notModified) {
+        await repo.updateFeed(feed.id, { status: 'OK', lastOkAt: nowIso, lastError: null, consecutiveFailures: 0, nextRetryAt: null });
+        continue;
+      }
+      const items = parseFeedXml(fetched.xml, maxItems);
+      for (const item of items) {
+        const candidate = evaluateRawItem(
+          {
+            feedId: feed.id,
+            feedName: feed.name,
+            feedCategoryHint: feed.categoryHint,
+            rawTitle: item.title,
+            rawSummary: item.summary,
+            rawUrl: item.link,
+            publishedAt: item.publishedAt,
+            nowMs,
+          },
+          watchRules,
+        );
+        if (!candidate) continue;
+
+        const dup = findDuplicateDeal(candidate, pool, 48);
+        if (dup) {
+          const updated = await repo.upsertDeal(mergeDealHit(dup, candidate, watchRules, nowMs));
+          const idx = pool.findIndex((d) => d.id === updated.id);
+          if (idx >= 0) pool[idx] = updated;
+          if (updated.seenCount > dup.seenCount) {
+            merged += 1;
+            touched.push(updated);
+          }
+        } else {
+          const saved = await repo.upsertDeal(candidate);
+          pool.unshift(saved);
+          added += 1;
+          touched.push(saved);
+        }
+      }
+      await repo.updateFeed(feed.id, {
+        etag: fetched.etag,
+        lastModified: fetched.lastModified,
+        lastOkAt: nowIso,
+        lastError: null,
+        status: 'OK',
+        consecutiveFailures: 0,
+        nextRetryAt: null,
+        lastItemCount: items.length,
+      });
+    } catch (err) {
+      errors += 1;
+      const failures = feed.consecutiveFailures + 1;
+      const res = (err as { response?: Response }).response;
+      const retryMs = res
+        ? parseRetryAfterMs(res, failures)
+        : BACKOFF_MINUTES[Math.min(BACKOFF_MINUTES.length - 1, failures - 1)] * 60_000;
+      await repo.updateFeed(feed.id, {
+        status: failures >= 3 ? 'ERROR' : 'BACKOFF',
+        consecutiveFailures: failures,
+        lastError: formatError(err),
+        nextRetryAt: new Date(nowMs + retryMs).toISOString(),
+      });
+    }
+  }
+
+  const aiRes = opts.runAi ? await enrichTopDeals(repo, config, fetchFn) : { enriched: 0 };
+  const alertRes = await dispatchAlertsForDeals(repo, touched, config, fetchFn);
+  await repo.setMetaValue('last_synced_at', nowIso);
+
+  return {
+    syncedAt: nowIso,
+    feedsChecked: targets.length,
+    added,
+    merged,
+    errors,
+    aiEnriched: aiRes.enriched,
+    alertsSent: alertRes.sent,
+  };
+}
+
+export function runScheduledSync(repo: DealRepository, env: WorkerEnv, fetchFn?: typeof fetch): Promise<SyncSummary> {
+  // Cloudflare Free plan allows 10 ms CPU per Cron invocation: poll at most 2 due feeds & 15 items each, no AI batch.
+  return syncFeedsWorker(repo, env, {
+    force: false,
+    maxFeeds: 2,
+    maxItemsPerFeed: 15,
+    runAi: false,
+    fetchFn,
+  });
+}

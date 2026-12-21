@@ -3,13 +3,21 @@ import { fetchDeals, patchDeal } from '../lib/api.js';
 import { cacheGet, cacheSet } from '../lib/storage.js';
 import type { DealQueryFilter, DealWithSources, LaneCounts } from '../lib/types.js';
 
-const EMPTY_COUNTS: LaneCounts = { ALL: 0, FREEBIE: 0, BOGO: 0, COUPON: 0, TRIAL: 0, OTHER: 0 };
+export const EMPTY_COUNTS: LaneCounts = { ALL: 0, FREEBIE: 0, BOGO: 0, COUPON: 0, TRIAL: 0, OTHER: 0 };
 
-interface CachedDealsSnapshot {
+export interface CachedDealsSnapshot {
   deals: DealWithSources[];
   total: number;
   countsByLane: LaneCounts;
   lastSyncedAt: string | null;
+}
+
+export function isValidDealsSnapshot(value: unknown): value is CachedDealsSnapshot {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    Array.isArray((value as CachedDealsSnapshot).deals)
+  );
 }
 
 export function useDeals(
@@ -31,27 +39,33 @@ export function useDeals(
     setError(null);
     try {
       const res = await fetchDeals(filter);
+      if (!res || !Array.isArray(res.deals)) {
+        throw new Error('Invalid deals payload from API');
+      }
+      const nextTotal = typeof res.total === 'number' ? res.total : res.deals.length;
+      const nextCounts = res.countsByLane ?? EMPTY_COUNTS;
+      const nextSynced = res.lastSyncedAt ?? null;
       setDeals(res.deals);
-      setTotal(res.total);
-      setCountsByLane(res.countsByLane);
-      setLastSyncedAt(res.lastSyncedAt);
+      setTotal(nextTotal);
+      setCountsByLane(nextCounts);
+      setLastSyncedAt(nextSynced);
       onApiStatus(false);
       if (!filter.q && !filter.savedOnly) {
         await cacheSet<CachedDealsSnapshot>(`deals:${filter.lane ?? 'ALL'}`, {
           deals: res.deals,
-          total: res.total,
-          countsByLane: res.countsByLane,
-          lastSyncedAt: res.lastSyncedAt,
+          total: nextTotal,
+          countsByLane: nextCounts,
+          lastSyncedAt: nextSynced,
         });
       }
     } catch (err) {
       onApiStatus(true);
-      const cached = await cacheGet<CachedDealsSnapshot | null>(`deals:${filter.lane ?? 'ALL'}`, null);
-      if (cached && cached.deals.length > 0) {
+      const cached = await cacheGet<unknown>(`deals:${filter.lane ?? 'ALL'}`, null);
+      if (isValidDealsSnapshot(cached) && cached.deals.length > 0) {
         setDeals(cached.deals);
-        setTotal(cached.total);
-        setCountsByLane(cached.countsByLane);
-        setLastSyncedAt(cached.lastSyncedAt);
+        setTotal(typeof cached.total === 'number' ? cached.total : cached.deals.length);
+        setCountsByLane(cached.countsByLane ?? EMPTY_COUNTS);
+        setLastSyncedAt(cached.lastSyncedAt ?? null);
       } else {
         setError(err instanceof Error ? err.message : 'Unable to reach DropScout API');
       }

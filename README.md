@@ -85,11 +85,26 @@ Recommended zero-cost HTTPS options for LAN / personal phone access:
 
 ---
 
-## 3. Future Migration Path: SQLite → Cloudflare D1 + Worker Cron
+## 3. Cloudflare Workers + D1 Deployment
 
-DropScout isolates all persistence behind the **async `DealRepository` interface** in [`server/db/repositoryTypes.ts`](file:///home/antigravity/dropscout/server/db/repositoryTypes.ts). No rules engine, deduper, UI component, or REST schema needs to change to move off local SQLite:
+DropScout ships with a ready-to-deploy Web-standard Worker entrypoint ([`worker/index.ts`](file:///home/antigravity/dropscout/worker/index.ts)), an async D1 repository ([`server/db/d1Repository.ts`](file:///home/antigravity/dropscout/server/db/d1Repository.ts)), [`migrations/0001_init.sql`](file:///home/antigravity/dropscout/migrations/0001_init.sql), and [`wrangler.jsonc`](file:///home/antigravity/dropscout/wrangler.jsonc). Local Node + SQLite development remains unchanged.
 
-1. **Provision D1 & Schema:** Create a Cloudflare D1 database and apply `server/db/schema.sql` (remove the local `PRAGMA journal_mode = WAL;` line if D1 rejects it; all 7 tables and indexes are standard SQLite SQL).
-2. **Implement `D1DealRepository`:** Create `server/db/d1Repository.ts` implementing `DealRepository` using `env.DB.prepare(...).bind(...).all()/.first()/.run()` and reusing row mappers from `server/db/mappers.ts`.
-3. **Wire API & Cron Trigger:** Mount the REST handlers inside a Cloudflare Worker (e.g., Hono or itty-router) calling the shared Zod schemas (`shared/schemas.ts`), and trigger `SyncCoordinator` feed polling from a `scheduled()` Cron handler (e.g., `*/20 * * * *`).
-4. **Deploy Frontend PWA:** Build the Vite client (`npm run build:client`) and deploy `dist/` to Cloudflare Pages or Workers Static Assets with `/api/*` routed to the Worker.
+1. **Create the D1 database** (one-time) and paste its returned `database_id` into `wrangler.jsonc` (replacing `REPLACE_WITH_YOUR_D1_DATABASE_ID`):
+   ```powershell
+   npx wrangler d1 create dropscout-db
+   ```
+2. **Build the React PWA (`dist/`):**
+   ```powershell
+   npm run build:client
+   ```
+3. **Apply the D1 schema migration and deploy:**
+   ```powershell
+   npx wrangler d1 migrations apply dropscout-db --remote
+   npx wrangler deploy
+   ```
+4. **Optional first-time demo seed on your deployed Worker:** open **Watch → Load Demo Seed**, or run:
+   ```powershell
+   Invoke-RestMethod -Method Post -Uri "https://<your-worker>.workers.dev/api/seed" -ContentType "application/json" -Body "{}"
+   ```
+
+> **Free-plan Cron pacing:** `wrangler.jsonc` schedules a `*/30 * * * *` Cron Trigger that polls at most 2 due feeds (15 items each, no AI batch) per invocation to stay comfortably within Cloudflare Workers' 10 ms Free-plan CPU limit. Set optional secrets (`GEMINI_API_KEY`, `NTFY_TOPIC_URL`, `DISCORD_WEBHOOK_URL`) via `npx wrangler secret put <NAME>`.
