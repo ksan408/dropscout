@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="DropScout">
+  <rect width="512" height="512" rx="96" fill="#121417" />
+  <rect x="44" y="44" width="424" height="424" rx="72" fill="#1B1F24" stroke="#2C333B" stroke-width="10" />
+  <circle cx="256" cy="256" r="136" fill="none" stroke="#5F8D6A" stroke-width="14" stroke-opacity="0.45" />
+  <circle cx="256" cy="256" r="84" fill="none" stroke="#5F8D6A" stroke-width="14" stroke-opacity="0.75" />
+  <line x1="256" y1="96" x2="256" y2="152" stroke="#5F8D6A" stroke-width="12" stroke-linecap="round" />
+  <line x1="256" y1="360" x2="256" y2="416" stroke="#5F8D6A" stroke-width="12" stroke-linecap="round" />
+  <line x1="96" y1="256" x2="152" y2="256" stroke="#5F8D6A" stroke-width="12" stroke-linecap="round" />
+  <line x1="360" y1="256" x2="416" y2="256" stroke="#5F8D6A" stroke-width="12" stroke-linecap="round" />
+  <path d="M214 214h62l54 54-62 62-54-54z" fill="#5F8D6A" stroke="#ECEFF4" stroke-width="12" stroke-linejoin="round" />
+  <circle cx="242" cy="242" r="10" fill="#121417" />
+</svg>

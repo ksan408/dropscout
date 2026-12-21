@@ -1,0 +1,269 @@
+import { z } from 'zod';
+import {
+  AI_PROVIDERS,
+  DEAL_LANES,
+  DEAL_SORTS,
+  DEAL_SUB_CATEGORIES,
+  FEED_CATEGORY_HINTS,
+  FEED_STATUSES,
+  PROMO_CONFIDENCES,
+  THEME_MODES,
+  TRAP_FLAGS,
+  TRIAL_KINDS,
+  TRIAL_STATUSES,
+  WATCH_RULE_MODES,
+  WEBHOOK_TYPES,
+} from './types.js';
+
+export function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export const HttpUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(2048)
+  .refine(isSafeHttpUrl, { message: 'URL must use http: or https: protocol' });
+
+export const DealLaneSchema = z.enum(DEAL_LANES);
+export const DealSubCategorySchema = z.enum(DEAL_SUB_CATEGORIES);
+export const PromoConfidenceSchema = z.enum(PROMO_CONFIDENCES);
+export const TrapFlagSchema = z.enum(TRAP_FLAGS);
+export const FeedStatusSchema = z.enum(FEED_STATUSES);
+export const FeedCategoryHintSchema = z.enum(FEED_CATEGORY_HINTS);
+export const TrialKindSchema = z.enum(TRIAL_KINDS);
+export const TrialStatusSchema = z.enum(TRIAL_STATUSES);
+export const WatchRuleModeSchema = z.enum(WATCH_RULE_MODES);
+export const DealSortSchema = z.enum(DEAL_SORTS);
+export const ThemeModeSchema = z.enum(THEME_MODES);
+export const AiProviderSchema = z.enum(AI_PROVIDERS);
+export const WebhookTypeSchema = z.enum(WEBHOOK_TYPES);
+
+export const HideTrapsConfigSchema = z.object({
+  NEW_LINE_PORTIN: z.boolean(),
+  BILL_CREDITS: z.boolean(),
+  TRADE_IN: z.boolean(),
+  YMMV: z.boolean(),
+  IN_STORE_ONLY: z.boolean(),
+  AUTO_RENEWS: z.boolean(),
+  MEMBERSHIP_REQUIRED: z.boolean(),
+  REBATE: z.boolean(),
+  EXPIRED: z.boolean(),
+});
+
+const QueryBoolSchema = z
+  .union([z.boolean(), z.enum(['true', 'false', '1', '0'])])
+  .transform((value) => value === true || value === 'true' || value === '1');
+
+export const DealQuerySchema = z.object({
+  lane: DealLaneSchema.optional(),
+  subCategory: DealSubCategorySchema.optional(),
+  sort: DealSortSchema.default('hot'),
+  q: z.string().trim().max(200).optional(),
+  savedOnly: QueryBoolSchema.optional(),
+  includeDismissed: QueryBoolSchema.optional(),
+  hideTraps: z.string().max(400).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(60),
+  offset: z.coerce.number().int().min(0).max(5000).default(0),
+});
+
+export const DealPatchSchema = z
+  .object({
+    isSaved: z.boolean().optional(),
+    isDismissed: z.boolean().optional(),
+  })
+  .refine((v) => v.isSaved !== undefined || v.isDismissed !== undefined, {
+    message: 'At least one field (isSaved or isDismissed) is required',
+  });
+
+export const FeedCreateSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  url: HttpUrlSchema,
+  categoryHint: FeedCategoryHintSchema.default('ALL'),
+  pollIntervalMin: z.coerce.number().int().min(5).max(1440).default(30),
+  enabled: z.boolean().default(true),
+});
+
+export const FeedPatchSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    url: HttpUrlSchema.optional(),
+    categoryHint: FeedCategoryHintSchema.optional(),
+    pollIntervalMin: z.coerce.number().int().min(5).max(1440).optional(),
+    enabled: z.boolean().optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, {
+    message: 'Provide at least one feed field to update',
+  });
+
+export const TrialCreateSchema = z.object({
+  dealId: z.string().trim().min(1).max(120).nullable().optional(),
+  title: z.string().trim().min(1).max(140),
+  merchant: z.string().trim().min(1).max(80),
+  kind: TrialKindSchema.default('TRIAL'),
+  startedAt: z.string().trim().min(1).max(40),
+  cancelByAt: z.string().trim().min(1).max(40),
+  renewalCost: z.number().finite().nonnegative().max(10000).nullable().optional(),
+  notes: z.string().trim().max(500).default(''),
+});
+
+export const TrialPatchSchema = z
+  .object({
+    title: z.string().trim().min(1).max(140).optional(),
+    merchant: z.string().trim().min(1).max(80).optional(),
+    kind: TrialKindSchema.optional(),
+    startedAt: z.string().trim().min(1).max(40).optional(),
+    cancelByAt: z.string().trim().min(1).max(40).optional(),
+    renewalCost: z.number().finite().nonnegative().max(10000).nullable().optional(),
+    notes: z.string().trim().max(500).optional(),
+    status: TrialStatusSchema.optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, {
+    message: 'Provide at least one trial field to update',
+  });
+
+export const WatchRuleCreateSchema = z.object({
+  keyword: z.string().trim().min(1).max(60),
+  mode: WatchRuleModeSchema.default('BOOST'),
+  notify: z.boolean().default(false),
+  minScore: z.coerce.number().min(0).max(10).default(7.0),
+});
+
+export const WatchRulePatchSchema = z
+  .object({
+    keyword: z.string().trim().min(1).max(60).optional(),
+    mode: WatchRuleModeSchema.optional(),
+    notify: z.boolean().optional(),
+    minScore: z.coerce.number().min(0).max(10).optional(),
+  })
+  .refine((v) => Object.keys(v).length > 0, {
+    message: 'Provide at least one watch rule field to update',
+  });
+
+const WebhookUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine((value) => value === '' || isSafeHttpUrl(value), {
+    message: 'Webhook URL must be empty or use http:/https:',
+  });
+
+export const AppSettingsSchema = z.object({
+  hideTraps: HideTrapsConfigSchema,
+  defaultSort: DealSortSchema,
+  theme: ThemeModeSchema,
+  pollEnabled: z.boolean(),
+  webhookType: WebhookTypeSchema,
+  webhookUrl: WebhookUrlSchema,
+  webhookMinScore: z.number().min(0).max(10),
+  webhookLanes: z.array(DealLaneSchema).max(5),
+});
+
+export const AppSettingsPatchSchema = AppSettingsSchema.partial().refine(
+  (v) => Object.keys(v).length > 0,
+  { message: 'Provide at least one setting to update' },
+);
+
+const DealSourceSchema = z.object({
+  id: z.string().min(1).max(120),
+  dealId: z.string().min(1).max(120),
+  feedId: z.string().min(1).max(120),
+  feedName: z.string().min(1).max(120),
+  sourceUrl: HttpUrlSchema,
+  sourceTitle: z.string().min(1).max(400),
+  publishedAt: z.string().min(1).max(40),
+});
+
+const DealWithSourcesSchema = z.object({
+  id: z.string().min(1).max(120),
+  dedupeKey: z.string().min(1).max(300),
+  canonicalUrl: HttpUrlSchema,
+  merchant: z.string().min(1).max(100),
+  cleanTitle: z.string().min(1).max(300),
+  rawTitle: z.string().min(1).max(400),
+  sanitizedSummary: z.string().max(2000),
+  lane: DealLaneSchema,
+  subCategory: DealSubCategorySchema,
+  salePrice: z.number().finite().nonnegative().nullable(),
+  origPrice: z.number().finite().nonnegative().nullable(),
+  discountPct: z.number().finite().min(0).max(100).nullable(),
+  valueLabel: z.string().max(120),
+  promoCode: z.string().max(40).nullable(),
+  promoCodeConfidence: PromoConfidenceSchema,
+  trapFlags: z.array(TrapFlagSchema),
+  hasHardTrap: z.boolean(),
+  ruleScore: z.number().min(0).max(10),
+  aiScore: z.number().min(0).max(10).nullable(),
+  aiSummary: z.string().max(400).nullable(),
+  finalScore: z.number().min(0).max(10),
+  seenCount: z.number().int().min(1),
+  heatScore: z.number().finite().min(0),
+  firstSeenAt: z.string().min(1).max(40),
+  lastSeenAt: z.string().min(1).max(40),
+  expiresAt: z.string().max(40).nullable(),
+  isExpired: z.boolean(),
+  isSaved: z.boolean(),
+  isDismissed: z.boolean(),
+  sources: z.array(DealSourceSchema),
+});
+
+export const BackupPayloadSchema = z.object({
+  version: z.literal(1),
+  exportedAt: z.string().min(1).max(40),
+  savedDeals: z.array(DealWithSourcesSchema).max(1000).default([]),
+  trackedTrials: z
+    .array(
+      TrialCreateSchema.extend({
+        id: z.string().min(1).max(120),
+        status: TrialStatusSchema,
+        renewalCost: z.number().finite().nonnegative().max(10000).nullable(),
+        dealId: z.string().max(120).nullable(),
+      }),
+    )
+    .max(500)
+    .default([]),
+  feedConfigs: z
+    .array(
+      FeedCreateSchema.extend({
+        id: z.string().min(1).max(120),
+        etag: z.string().max(300).nullable().optional().transform((v) => v ?? null),
+        lastModified: z.string().max(200).nullable().optional().transform((v) => v ?? null),
+        lastOkAt: z.string().max(40).nullable().optional().transform((v) => v ?? null),
+        lastError: z.string().max(500).nullable().optional().transform((v) => v ?? null),
+        status: FeedStatusSchema.default('OK'),
+        consecutiveFailures: z.number().int().min(0).default(0),
+        nextRetryAt: z.string().max(40).nullable().optional().transform((v) => v ?? null),
+        lastItemCount: z.number().int().min(0).default(0),
+      }),
+    )
+    .max(200)
+    .default([]),
+  watchRules: z
+    .array(
+      WatchRuleCreateSchema.extend({
+        id: z.string().min(1).max(120),
+      }),
+    )
+    .max(500)
+    .default([]),
+  settings: AppSettingsSchema.omit({ webhookUrl: true })
+    .extend({ webhookUrl: WebhookUrlSchema.optional() })
+    .optional(),
+});
+
+export const AiEnrichmentItemSchema = z.object({
+  id: z.string().min(1),
+  aiScore: z.number().min(0).max(10),
+  aiSummary: z.string().trim().min(1).max(240),
+  extraTraps: z.array(TrapFlagSchema).default([]),
+});
+
+export const AiEnrichmentBatchSchema = z.object({
+  items: z.array(AiEnrichmentItemSchema).max(30),
+});

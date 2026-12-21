@@ -1,0 +1,83 @@
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-canvas: #121417;
+  --bg-surface: #1b1f24;
+  --bg-chrome: rgba(22, 26, 31, 0.94);
+  --bg-elevated: #232830;
+  --border-subtle: #2c333b;
+  --border-strong: #3a434e;
+  --text-primary: #eceff4;
+  --text-secondary: #9aa4b2;
+  --text-muted: #7b8594;
+
+  /* Muted lane accents tuned for >= 4.5:1 contrast on dark surfaces */
+  --lane-freebie: #5f8d6a;
+  --lane-freebie-bg: rgba(95, 141, 106, 0.16);
+  --lane-freebie-text: #96c7a2;
+
+  --lane-bogo: #5c7fa3;
+  --lane-bogo-bg: rgba(92, 127, 163, 0.18);
+  --lane-bogo-text: #9cc0e4;
+
+  --lane-coupon: #c29555;
+  --lane-coupon-bg: rgba(194, 149, 85, 0.16);
+  --lane-coupon-text: #e4bc80;
+
+  --lane-trial: #4f8a8b;
+  --lane-trial-bg: rgba(79, 138, 139, 0.18);
+  --lane-trial-text: #8cc9ca;
+
+  --lane-other: #6e7887;
+  --lane-other-bg: rgba(110, 120, 135, 0.18);
+  --lane-other-text: #b7c0cc;
+
+  --trap-accent: #b85a52;
+  --trap-bg: rgba(184, 90, 82, 0.16);
+  --trap-border: rgba(184, 90, 82, 0.42);
+  --trap-text: #f0a49d;
+
+  --focus-ring: #7ea689;
+  --shadow-sheet: 0 -10px 30px rgba(0, 0, 0, 0.45);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg-canvas: #f3f5f7;
+  --bg-surface: #ffffff;
+  --bg-chrome: rgba(235, 238, 242, 0.95);
+  --bg-elevated: #e5e9ef;
+  --border-subtle: #cfd6df;
+  --border-strong: #b5c0ce;
+  --text-primary: #161b22;
+  --text-secondary: #495464;
+  --text-muted: #5f6c7c;
+
+  --lane-freebie: #3b6d47;
+  --lane-freebie-bg: rgba(59, 109, 71, 0.12);
+  --lane-freebie-text: #255231;
+
+  --lane-bogo: #3b5f85;
+  --lane-bogo-bg: rgba(59, 95, 133, 0.12);
+  --lane-bogo-text: #234366;
+
+  --lane-coupon: #8d6321;
+  --lane-coupon-bg: rgba(141, 99, 33, 0.12);
+  --lane-coupon-text: #6e4a12;
+
+  --lane-trial: #2f696a;
+  --lane-trial-bg: rgba(47, 105, 106, 0.12);
+  --lane-trial-text: #1c4e4f;
+
+  --lane-other: #556070;
+  --lane-other-bg: rgba(85, 96, 112, 0.12);
+  --lane-other-text: #3a4452;
+
+  --trap-accent: #a13f36;
+  --trap-bg: rgba(161, 63, 54, 0.11);
+  --trap-border: rgba(161, 63, 54, 0.35);
+  --trap-text: #812b24;
+
+  --focus-ring: #3b6d47;
+  --shadow-sheet: 0 -10px 30px rgba(22, 27, 34, 0.16);
+}

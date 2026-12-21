@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-server/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+.env.local
+.env.*.local
+*.log
+.DS_Store
+Thumbs.db
