@@ -26,7 +26,9 @@ import {
   getSourceTrustScoreDelta,
   getSourceTrustTier,
   isClickbaitHype,
+  isEditorialMixedFeed,
   isGearOrTechDeal,
+  isNonDealEditorialPost,
   isNonDealTechArticle,
   isSeasonalFiller,
   stripClickbaitPrefix,
@@ -34,6 +36,13 @@ import {
 import { detectTraps } from './trapDetector.js';
 
 export { extractPricing, inferMerchant, type ParsedPricing };
+
+function stripAdTag(text: string): string {
+  return (text ?? '')
+    .replace(/(?:^|\s)#ad(?=\s|$|[.,!?;:])/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 function stableHashHex(input: string): string {
   let h1 = 0x811c9dc5;
@@ -81,7 +90,7 @@ const BOGO_RE =
 const WITH_PURCHASE_RE =
   /\b(?:w\/|with)\s+(?:any\s+)?(?:\$\d+(?:\.\d{2})?\+?\s*)?(?:purchase|order)\b/i;
 const FREEBIE_RE =
-  /(\$0(?:\.00)?\b|\bfreebie\b|\bfree\s+sample\b|\bfree\s+game\b|\bfree\s+to\s+keep\b|\b100%\s*off\b|\bno\s+purchase\s+(?:necessary|req(?:uired)?)\b|\bfree\s+download\b|\bfree\s+food\b|\bfree\s+.{1,30}\bw\/\s*app\b|^free\b)/i;
+  /(\$0(?:\.00)?\b|\bfreebie\b|\bfree\s+sample\b|\bfree\s+game\b|\bfree\s+to\s+keep\b|\bfree\s+to\s+own\b|\bfree\s+on\s+(?:epic|steam|gog|itch|ubisoft|playstation|xbox|nintendo|amazon|prime)\b|\b100%\s*off\b|\bno\s+purchase\s+(?:necessary|req(?:uired)?)\b|\bfree\s+download\b|\bfree\s+food\b|\bfree\s+.{1,30}\bw\/\s*app\b|^free\b)/i;
 const EXPLICIT_ZERO_AFTER_RE =
   /\$0(?:\.00)?\s+after\b|\bfree\s+after\s+(?:rebate|mir|mail[\s-]?in\s+rebate|credits?|cash\s*back)\b/i;
 const COUPON_RE =
@@ -284,16 +293,34 @@ export function evaluateRawItem(
   const canonicalUrl = safeUrl ? normalizeDealUrl(safeUrl) : null;
   if (!sanitizedRawTitle || !safeUrl || !canonicalUrl) return null;
 
-  if (isNonDealTechArticle(sanitizedRawTitle, input.feedName, input.feedCategoryHint)) {
+  const editorialKind = isEditorialMixedFeed(`${input.feedId} ${input.feedName}`, safeUrl);
+  if (
+    editorialKind !== 'BLUESKY' &&
+    isNonDealTechArticle(sanitizedRawTitle, input.feedName, input.feedCategoryHint)
+  ) {
     return null;
   }
 
   const clickbaitDetected = isClickbaitHype(sanitizedRawTitle);
-  const cleanTitle = stripClickbaitPrefix(sanitizedRawTitle) || sanitizedRawTitle;
-  const sanitizedSummary = sanitizeHtmlToText(input.rawSummary ?? '', 800);
+  const cleanTitle = stripAdTag(stripClickbaitPrefix(sanitizedRawTitle) || sanitizedRawTitle);
+  const sanitizedSummary = stripAdTag(sanitizeHtmlToText(input.rawSummary ?? '', 800));
   const combined = `${cleanTitle} ${sanitizedSummary}`;
   const shippingOnly = isShippingOnlyPromo(cleanTitle);
   const codeResult = extractPromoCode(combined);
+
+  if (
+    editorialKind === 'BLOG' &&
+    isNonDealEditorialPost({
+      feedId: input.feedId,
+      feedName: input.feedName,
+      url: safeUrl,
+      title: cleanTitle,
+      summary: sanitizedSummary,
+      hasPromoCode: !shippingOnly && codeResult.confidence === 'HIGH',
+    })
+  ) {
+    return null;
+  }
   const prePricing = extractPricing(cleanTitle, undefined, sanitizedSummary);
   const lane =
     input.forcedLane ??

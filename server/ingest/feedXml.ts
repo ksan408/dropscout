@@ -97,11 +97,23 @@ function decodeBasicXmlEntities(text: string): string {
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'");
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
+      const cp = parseInt(hex, 16);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    })
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const cp = parseInt(dec, 10);
+      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+    });
 }
 
 function isFeedXmlLike(xml: string): boolean {
-  return /<(?:rss|feed|rdf:RDF|channel|item|entry)\b/i.test(xml.slice(0, 4096));
+  const head = xml.slice(0, 4096);
+  return (
+    /^(?:<\?xml\b|<rss\b|<feed\b|<rdf:RDF\b)/i.test(xml) ||
+    /<(?:rss|feed|rdf:RDF|channel|item|entry)\b/i.test(head)
+  );
 }
 
 function isHtmlChallengePage(raw: string): boolean {
@@ -112,17 +124,39 @@ function isHtmlChallengePage(raw: string): boolean {
   );
 }
 
-export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
-  const trimmed = xml.trim();
+export function validateXmlFeedBody(rawBody: string): string {
+  const trimmed = (rawBody ?? '').replace(/^\uFEFF/, '').trimStart();
   if (!trimmed) {
     throw new Error('Response body was empty');
   }
-  if (isHtmlChallengePage(trimmed)) {
-    throw new Error('Blocked by site anti-bot / Cloudflare HTML challenge');
+  if (/^(?:<!doctype\s+html|<html\b)/i.test(trimmed)) {
+    if (isHtmlChallengePage(trimmed)) {
+      throw new Error('Blocked by site anti-bot / Cloudflare HTML challenge');
+    }
+    throw new Error('Response is an HTML webpage, not an RSS or Atom XML feed');
   }
   if (!isFeedXmlLike(trimmed)) {
     throw new Error('Response is not valid RSS or Atom XML');
   }
+  return trimmed;
+}
+
+export function deriveFallbackTitleFromText(rawText: string, maxChars = 180): string {
+  const decoded = decodeBasicXmlEntities(rawText ?? '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?(?:p|div|li)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ');
+  const firstLine =
+    decoded
+      .split(/\r?\n/)
+      .map((line) => line.replace(/(?:^|\s)#ad(?=\s|$|[.,!?;:])/gi, ' ').replace(/\s+/g, ' ').trim())
+      .find(Boolean) ?? '';
+  if (firstLine.length <= maxChars) return firstLine;
+  return `${firstLine.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
+  const trimmed = validateXmlFeedBody(xml);
 
   const items: ParsedFeedItem[] = [];
   const cap = Math.max(1, maxItems);
@@ -131,11 +165,12 @@ export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
   let match: RegExpExecArray | null;
   while ((match = rssRe.exec(trimmed)) !== null && items.length < cap) {
     const block = match[1];
-    const title = extractTagContent(block, 'title');
-    const link = decodeBasicXmlEntities(extractRssLink(block));
-    if (!title || !link) continue;
     const description = extractTagContent(block, 'description');
     const contentEncoded = extractTagContent(block, 'content:encoded');
+    const rawTitle = extractTagContent(block, 'title');
+    const title = rawTitle || deriveFallbackTitleFromText(description || contentEncoded);
+    const link = decodeBasicXmlEntities(extractRssLink(block));
+    if (!title || !link) continue;
     const origLink = decodeBasicXmlEntities(extractTagContent(block, 'feedburner:origLink')) || undefined;
     const summary = description || contentEncoded;
     const rawHtml = [contentEncoded, description].filter(Boolean).join('\n');
@@ -154,11 +189,12 @@ export function parseFeedXml(xml: string, maxItems = 25): ParsedFeedItem[] {
   const atomRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
   while ((match = atomRe.exec(trimmed)) !== null && items.length < cap) {
     const block = match[1];
-    const title = extractTagContent(block, 'title');
-    const link = decodeBasicXmlEntities(extractAtomLink(block) || extractTagContent(block, 'id'));
-    if (!title || !link) continue;
     const atomSummary = extractTagContent(block, 'summary');
     const atomContent = extractTagContent(block, 'content');
+    const rawTitle = extractTagContent(block, 'title');
+    const title = rawTitle || deriveFallbackTitleFromText(atomSummary || atomContent);
+    const link = decodeBasicXmlEntities(extractAtomLink(block) || extractTagContent(block, 'id'));
+    if (!title || !link) continue;
     const origLink = decodeBasicXmlEntities(extractTagContent(block, 'feedburner:origLink')) || undefined;
     const summary = atomSummary || atomContent;
     const rawHtml = [atomContent, atomSummary].filter(Boolean).join('\n');

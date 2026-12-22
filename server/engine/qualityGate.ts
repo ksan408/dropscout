@@ -17,12 +17,13 @@ const HIGH_TRUST_IDS = new Set([
   'feed-gamerpower',
   'feed-cheapshark',
   'feed-steam-specials',
+  'feed-epic-freebies',
 ]);
 
 const LOW_TRUST_IDS = new Set(['feed-slickdeals-forum']);
 
 const HIGH_TRUST_NAME_RE =
-  /\b(slickdeals\s+frontpage|dealnews|9to5toys|doctor\s+of\s+credit|gamerpower|cheapshark|steam\s+specials)\b/i;
+  /\b(slickdeals\s+frontpage|dealnews|9to5toys|doctor\s+of\s+credit|gamerpower|cheapshark|steam\s+specials|epic\s+games\s+freebies)\b/i;
 const LOW_TRUST_NAME_RE = /\b(hot\s+deals\s+forum|free\s*stuff\s*finder|freestufffinder)\b/i;
 
 export function getSourceTrustTier(feedIdOrName: string): SourceTrustTier {
@@ -121,6 +122,76 @@ export function isNonDealTechArticle(
   const isTechFeed = categoryHint === 'TECH' || TECH_FEED_NAME_RE.test(feedName ?? '');
   if (!isTechFeed) return false;
   return !TECH_DEAL_SIGNAL_RE.test(title ?? '');
+}
+
+const EDITORIAL_BLOG_RE = /\b(toolguyd|tomshardware|tom'?s\s+hardware)\b/i;
+const EDITORIAL_BLUESKY_RE = /\b(bsky\.app|bluesky|wario64)\b/i;
+
+export function isEditorialMixedFeed(
+  feedNameOrId: string,
+  url = '',
+): 'BLOG' | 'BLUESKY' | null {
+  const combined = `${feedNameOrId ?? ''} ${url ?? ''}`;
+  if (EDITORIAL_BLUESKY_RE.test(combined)) return 'BLUESKY';
+  if (EDITORIAL_BLOG_RE.test(combined)) return 'BLOG';
+  return null;
+}
+
+const EDITORIAL_PRICE_DEAL_TERM_RE =
+  /\b(deal|deals|sale|sales|save|savings|off|discount|discounted|coupon|code|promo|low|was|reg\.?|regular|under|drop|dropped|clearance|rollback|price|special|bundle|bogo|b1g1|b2g1|buy\s+\d+\s+get)\b/i;
+const EDITORIAL_STORE_PRICE_RE =
+  /(?:@|\bat\b)\s*(?:amazon|walmart|target|best\s*buy|game\s*stop|newegg|b&h|home\s+depot|lowe'?s|acme\s+tools|woot|ebay|steam|gog|epic)/i;
+const EDITORIAL_PCT_OFF_RE = /\b\d{1,3}\s*%\s*off\b/i;
+const EDITORIAL_FREEBIE_BUNDLE_RE =
+  /\b(free\s+on|free\s+to\s+own|free\s+to\s+keep|free\s+game|freebie|giveaway|bogo|b1g1|b2g1|buy\s+\d+\s+get|bundle)\b/i;
+const EDITORIAL_CODE_TRIGGER_RE =
+  /\b(?:promo|coupon|use|apply|w\/)\s+code\b|\bcode\s*[:=]\s*["'`\[]?[A-Z0-9_-]{3,20}/i;
+const EDITORIAL_PREORDER_RE = /\b(?:up\s+for\s+pre[\s-]?order|pre[\s-]?order(?:s)?\s+(?:is|are)?\s*(?:live|open|available|up))\b/i;
+const TOOLGUYD_ROUNDUP_RE =
+  /\b(round[\s-]?up|weekly\s+deals?|gift\s+guide|clearance\s+deals?\s+season)\b/i;
+
+export function hasConcreteEditorialDealSignal(
+  title: string,
+  summary = '',
+  opts: { checkSummary?: boolean; hasPromoCode?: boolean } = {},
+): boolean {
+  const source = opts.checkSummary ? `${title ?? ''} ${summary ?? ''}`.trim() : (title ?? '').trim();
+  if (!source) return false;
+
+  if (opts.hasPromoCode || EDITORIAL_CODE_TRIGGER_RE.test(source)) return true;
+  if (EDITORIAL_FREEBIE_BUNDLE_RE.test(source)) return true;
+  if (EDITORIAL_PCT_OFF_RE.test(source)) return true;
+
+  const hasCurrency = /\$\d+(?:,\d{3})*(?:\.\d{1,2})?/.test(source);
+  if (hasCurrency) {
+    if (EDITORIAL_PRICE_DEAL_TERM_RE.test(source)) return true;
+    // Allow Bluesky/short deal posts like "Game $19.99 @ Amazon" while blocking un-discounted preorders
+    if (EDITORIAL_STORE_PRICE_RE.test(source) && !EDITORIAL_PREORDER_RE.test(source)) return true;
+  }
+
+  return false;
+}
+
+export function isToolGuydGenericRoundup(title: string): boolean {
+  const source = title ?? '';
+  if (!TOOLGUYD_ROUNDUP_RE.test(source)) return false;
+  return !hasConcreteExactItemPrice(source);
+}
+
+export function isNonDealEditorialPost(params: {
+  feedName: string;
+  feedId?: string;
+  url?: string;
+  title: string;
+  summary?: string;
+  hasPromoCode?: boolean;
+}): boolean {
+  const kind = isEditorialMixedFeed(`${params.feedId ?? ''} ${params.feedName}`, params.url);
+  if (!kind) return false;
+  return !hasConcreteEditorialDealSignal(params.title, params.summary, {
+    checkSummary: kind === 'BLUESKY',
+    hasPromoCode: params.hasPromoCode,
+  });
 }
 
 const EDITORIAL_ROUNDUP_RE =
@@ -324,6 +395,39 @@ export function evaluateQualityGate(
       return { keep: false, reason: 'non-deal-tech-article' };
     }
 
+    const editorialKind = deal.sources.every((s) =>
+      Boolean(isEditorialMixedFeed(`${s.feedId} ${s.feedName}`, s.sourceUrl)),
+    )
+      ? isEditorialMixedFeed(
+          `${primarySource?.feedId ?? ''} ${primarySource?.feedName ?? ''}`,
+          primarySource?.sourceUrl,
+        )
+      : null;
+    if (primarySource && editorialKind && !hasBoostMatch) {
+      const hasCode = deal.promoCodeConfidence === 'HIGH' || deal.promoCodeConfidence === 'MED';
+      if (
+        isNonDealEditorialPost({
+          feedId: primarySource.feedId,
+          feedName: primarySource.feedName,
+          url: primarySource.sourceUrl,
+          title: deal.cleanTitle,
+          summary: deal.sanitizedSummary,
+          hasPromoCode: hasCode,
+        })
+      ) {
+        return { keep: false, reason: 'non-deal-editorial-post' };
+      }
+    }
+
+    if (
+      !hasBoostMatch &&
+      deal.sources.length > 0 &&
+      deal.sources.every((s) => /toolguyd/i.test(`${s.feedId} ${s.feedName} ${s.sourceUrl}`)) &&
+      isToolGuydGenericRoundup(deal.cleanTitle)
+    ) {
+      return { keep: false, reason: 'editorial-roundup' };
+    }
+
     if (
       !hasBoostMatch &&
       effectiveMinThumbs > 0 &&
@@ -342,7 +446,15 @@ export function evaluateQualityGate(
       const hasCode = deal.promoCodeConfidence === 'HIGH' || deal.promoCodeConfidence === 'MED';
       const hasBigDiscount = deal.discountPct !== null && deal.discountPct >= 35;
       const hasCrossFeedHype = deal.seenCount >= 2;
-      if (!hasCode && !hasBigDiscount && !hasCrossFeedHype && !hasBoostMatch && !hasHighTrustSource) {
+      const passedEditorialGate = editorialKind !== null;
+      if (
+        !hasCode &&
+        !hasBigDiscount &&
+        !hasCrossFeedHype &&
+        !hasBoostMatch &&
+        !hasHighTrustSource &&
+        !passedEditorialGate
+      ) {
         return { keep: false, reason: 'low-signal-other' };
       }
     }

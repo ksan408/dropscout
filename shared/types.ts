@@ -52,6 +52,7 @@ export const FEED_TYPES = [
   'JSON_GAMERPOWER',
   'JSON_CHEAPSHARK',
   'JSON_STEAM_SPECIALS',
+  'JSON_EPIC',
 ] as const;
 export type FeedType = (typeof FEED_TYPES)[number];
 

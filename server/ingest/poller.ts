@@ -6,9 +6,15 @@ import type { DealRepository } from '../db/repositoryTypes.js';
 import { enrichTopDeals } from '../engine/aiEnricher.js';
 import { findDuplicateDeal, mergeDealHit } from '../engine/deduper.js';
 import { evaluateRawItem, type RawFeedItemInput } from '../engine/rulesEngine.js';
-import { extractCommunityScore, formatHttpFailure } from './feedXml.js';
+import {
+  deriveFallbackTitleFromText,
+  extractCommunityScore,
+  formatHttpFailure,
+  validateXmlFeedBody,
+} from './feedXml.js';
 import {
   fetchCheapSharkDeals,
+  fetchEpicFreeGames,
   fetchGamerPowerDeals,
   fetchSteamSpecialsDeals,
   inferFeedTypeFromUrl,
@@ -142,20 +148,25 @@ export async function testSingleFeed(
   if (
     resolvedType === 'JSON_GAMERPOWER' ||
     resolvedType === 'JSON_CHEAPSHARK' ||
-    resolvedType === 'JSON_STEAM_SPECIALS'
+    resolvedType === 'JSON_STEAM_SPECIALS' ||
+    resolvedType === 'JSON_EPIC'
   ) {
     return testJsonFeed(resolvedType, url, fetchFn, includeExtras);
   }
 
   try {
     const fetched = await fetchFeedXml(url, {}, fetchFn);
-    const parsed = await parser.parseString(fetched.xml);
+    const cleanXml = validateXmlFeedBody(fetched.xml);
+    const parsed = await parser.parseString(cleanXml);
     const items = parsed.items ?? [];
     return {
       ok: true,
       statusCode: fetched.statusCode,
       itemCount: items.length,
-      sampleTitles: items.slice(0, 5).map((i) => (i.title ?? '').trim()).filter(Boolean),
+      sampleTitles: items
+        .slice(0, 5)
+        .map((i) => (i.title ?? '').trim() || deriveFallbackTitleFromText(i.contentSnippet ?? i.content ?? i.summary ?? ''))
+        .filter(Boolean),
     };
   } catch (err) {
     const httpErr = err as HttpFetchError;
@@ -282,6 +293,11 @@ export class SyncCoordinator {
               fetchSteamSpecialsDeals(feed, { maxItems: 40, nowMs, fetchFn: this.fetchFn }),
             );
             rawInputs = res.items;
+          } else if (effectiveType === 'JSON_EPIC') {
+            const res = await this.runWithHostPacing(feed.url, () =>
+              fetchEpicFreeGames(feed, { maxItems: 20, nowMs, fetchFn: this.fetchFn }),
+            );
+            rawInputs = res.items;
           } else {
             const fetched = await this.runWithHostPacing(feed.url, () =>
               fetchFeedXml(feed.url, { etag: feed.etag, lastModified: feed.lastModified }, this.fetchFn),
@@ -298,7 +314,8 @@ export class SyncCoordinator {
             }
             etag = fetched.etag;
             lastModified = fetched.lastModified;
-            const parsed = await parser.parseString(fetched.xml);
+            const cleanXml = validateXmlFeedBody(fetched.xml);
+            const parsed = await parser.parseString(cleanXml);
             const items = (parsed.items ?? []).slice(0, 40);
             rawInputs = items
               .map((item) => {
@@ -306,12 +323,13 @@ export class SyncCoordinator {
                 const encoded = String(rawObj['content:encoded'] ?? '');
                 const origLinkRaw = String(rawObj['feedburner:origLink'] ?? '').trim();
                 const htmlOrText = [encoded, item.content ?? '', item.summary ?? ''].filter(Boolean).join('\n');
+                const fallbackSummary = item.contentSnippet ?? item.content ?? item.summary ?? '';
                 return {
                   feedId: feed.id,
                   feedName: feed.name,
                   feedCategoryHint: feed.categoryHint,
-                  rawTitle: item.title ?? '',
-                  rawSummary: item.contentSnippet ?? item.content ?? item.summary ?? '',
+                  rawTitle: (item.title ?? '').trim() || deriveFallbackTitleFromText(fallbackSummary),
+                  rawSummary: fallbackSummary,
                   rawHtml: htmlOrText,
                   rawUrl: item.link ?? item.guid ?? '',
                   origLink: origLinkRaw || undefined,

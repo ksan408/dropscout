@@ -65,6 +65,45 @@ function confRank(conf: PromoConfidence): number {
   return 0;
 }
 
+const FREEBIE_TAG_NOISE_RE =
+  /\((?:epic(?:\s+games(?:\s+store)?)?|steam|gog|pc|mac|linux|digital|dlc|ps[45]|xbox|switch)\)/gi;
+const FREEBIE_NOISE_WORDS = new Set([
+  'giveaway',
+  'free',
+  'keep',
+  'own',
+  'epic',
+  'games',
+  'store',
+  'steam',
+  'gog',
+  'pc',
+  'freebie',
+  'game',
+  'edition',
+  'digital',
+  'limited',
+  'time',
+  'today',
+  'now',
+  'hours',
+  'hour',
+  'next',
+  'claim',
+]);
+
+export function tokenizeFreebieGameTitle(title: string): Set<string> {
+  const cleaned = title
+    .replace(FREEBIE_TAG_NOISE_RE, ' ')
+    .replace(/\b(?:is\s+)?free\s+(?:on|to\s+keep|to\s+own)\b/gi, ' ');
+  const tokens = cleaned
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2 && !TITLE_NOISE_WORDS.has(tok) && !FREEBIE_NOISE_WORDS.has(tok));
+  return new Set(tokens);
+}
+
 export function findDuplicateDeal(
   candidate: DealUpsertInput,
   recentDeals: DealWithSources[],
@@ -73,7 +112,10 @@ export function findDuplicateDeal(
   const candidateMs = Date.parse(candidate.lastSeenAt);
   const maxWindowMs = windowHours * 3_600_000;
   const candidateTokens = tokenizeTitle(candidate.cleanTitle);
+  const candidateFreebieTokens =
+    candidate.lane === 'FREEBIE' ? tokenizeFreebieGameTitle(candidate.cleanTitle) : null;
   const candidateMerchant = candidate.merchant.trim().toLowerCase();
+  const candidateDirect = candidate.directUrl?.trim().toLowerCase().replace(/\/+$/, '') || '';
 
   for (const existing of recentDeals) {
     const existingMs = Date.parse(existing.lastSeenAt);
@@ -82,6 +124,16 @@ export function findDuplicateDeal(
     }
 
     if (candidate.canonicalUrl && existing.canonicalUrl === candidate.canonicalUrl) {
+      return existing;
+    }
+
+    const existingDirect = existing.directUrl?.trim().toLowerCase().replace(/\/+$/, '') || '';
+    if (
+      candidateDirect &&
+      existingDirect &&
+      candidateDirect === existingDirect &&
+      arePricesCompatible(candidate.salePrice, existing.salePrice)
+    ) {
       return existing;
     }
 
@@ -95,6 +147,15 @@ export function findDuplicateDeal(
       const sim = jaccardSimilarity(candidateTokens, tokenizeTitle(existing.cleanTitle));
       if (sim >= 0.65) {
         return existing;
+      }
+      if (candidateFreebieTokens && existing.lane === 'FREEBIE') {
+        const freebieSim = jaccardSimilarity(
+          candidateFreebieTokens,
+          tokenizeFreebieGameTitle(existing.cleanTitle),
+        );
+        if (freebieSim >= 0.65) {
+          return existing;
+        }
       }
     }
   }
@@ -207,6 +268,12 @@ export function mergeDealHit(
     : (existing.linkResolvedAt ?? incoming.linkResolvedAt ?? null);
   const sourceUrl = existing.sourceUrl ?? incoming.sourceUrl ?? existing.canonicalUrl;
 
+  const existingGenericFreeLabel = existing.valueLabel === '$0.00 Free Game' || existing.valueLabel === '$0.00 Free';
+  const valueLabel =
+    existingGenericFreeLabel && incoming.valueLabel && incoming.valueLabel.includes('Reg $')
+      ? incoming.valueLabel
+      : existing.valueLabel || incoming.valueLabel;
+
   return {
     id: existing.id,
     dedupeKey: existing.dedupeKey,
@@ -224,7 +291,7 @@ export function mergeDealHit(
     salePrice: existing.salePrice ?? incoming.salePrice,
     origPrice: existing.origPrice ?? incoming.origPrice,
     discountPct: existing.discountPct ?? incoming.discountPct,
-    valueLabel: existing.valueLabel || incoming.valueLabel,
+    valueLabel,
     promoCode,
     promoCodeConfidence,
     trapFlags,

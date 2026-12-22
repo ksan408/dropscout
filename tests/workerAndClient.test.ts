@@ -227,6 +227,41 @@ describe('Cloudflare Worker + D1DealRepository + Cron isolation', () => {
             { status: 200, headers: { 'Content-Type': 'application/json' } },
           );
         }
+        if (u.includes('epicgames.com/freeGamesPromotions')) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                Catalog: {
+                  searchStore: {
+                    elements: [
+                      {
+                        title: 'PlateUp!',
+                        offerType: 'BASE_GAME',
+                        productSlug: 'plateup-123/home',
+                        catalogNs: { mappings: [{ pageType: 'productHome', pageSlug: 'plateup' }] },
+                        price: { totalPrice: { originalPrice: 1999, discountPrice: 0 } },
+                        promotions: {
+                          promotionalOffers: [
+                            {
+                              promotionalOffers: [
+                                {
+                                  startDate: new Date(Date.now() - 3600_000).toISOString(),
+                                  endDate: new Date(Date.now() + 86400_000).toISOString(),
+                                  discountSetting: { discountPercentage: 0 },
+                                },
+                              ],
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
         return new Response(
           `<?xml version="1.0"?><rss version="2.0"><channel><item><title>Steam: Free Indie Puzzle Game 100% Off</title><link>https://store.steampowered.com/app/55555</link><description>Free to keep today</description><pubDate>${new Date().toUTCString()}</pubDate></item></channel></rss>`,
           { status: 200, headers: { 'Content-Type': 'application/rss+xml' } },

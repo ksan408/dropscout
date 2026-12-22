@@ -18,6 +18,7 @@ import { STARTER_FEEDS } from '../server/ingest/defaultFeeds.js';
 import { formatHttpFailure, parseFeedXml } from '../server/ingest/feedXml.js';
 import {
   fetchCheapSharkDeals,
+  fetchEpicFreeGames,
   fetchGamerPowerDeals,
   fetchSteamSpecialsDeals,
   inferFeedTypeFromUrl,
@@ -173,7 +174,8 @@ export async function testSingleFeedWorker(
   if (
     resolvedType === 'JSON_GAMERPOWER' ||
     resolvedType === 'JSON_CHEAPSHARK' ||
-    resolvedType === 'JSON_STEAM_SPECIALS'
+    resolvedType === 'JSON_STEAM_SPECIALS' ||
+    resolvedType === 'JSON_EPIC'
   ) {
     return testJsonFeed(resolvedType, url, fetchFn, includeExtras);
   }
@@ -287,6 +289,9 @@ export async function syncFeedsWorker(
         rawInputs = res.items;
       } else if (effectiveType === 'JSON_STEAM_SPECIALS') {
         const res = await fetchSteamSpecialsDeals(feed, { maxItems, nowMs, fetchFn });
+        rawInputs = res.items;
+      } else if (effectiveType === 'JSON_EPIC') {
+        const res = await fetchEpicFreeGames(feed, { maxItems, nowMs, fetchFn });
         rawInputs = res.items;
       } else {
         const fetched = await fetchXml(feed.url, { etag: feed.etag, lastModified: feed.lastModified }, fetchFn);

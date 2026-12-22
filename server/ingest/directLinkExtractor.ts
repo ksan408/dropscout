@@ -12,6 +12,9 @@ const AGGREGATOR_HOSTS = [
   'techbargains.com',
   'gg.deals',
   'gamerpower.com',
+  'bsky.app',
+  'toolguyd.com',
+  'tomshardware.com',
 ] as const;
 
 const SOCIAL_HOSTS = [
@@ -55,6 +58,10 @@ const REDIRECTOR_HOST_SUFFIXES = [
   'bit.ly',
   'tinyurl.com',
   'tidd.ly',
+  'buff.ly',
+  'ow.ly',
+  'bby.me',
+  'geni.us',
   'awin1.com',
   'shareasale.com',
   'avantlink.com',
@@ -417,6 +424,38 @@ export function extractDirectLink(input: ExtractDirectLinkInput): ExtractDirectL
     const href = match[1] ?? match[2] ?? match[3] ?? '';
     const innerText = (match[4] ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     consider(href, innerText);
+  }
+
+  // 1b. Fallback for plain-text feeds (e.g. Bluesky/Wario64): scan bare https:// URLs and scheme-less shortlinks
+  if (candidates.length === 0 && html) {
+    const plainText = decodeHtmlEntities(html)
+      .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) => {
+        const cp = parseInt(hex, 16);
+        return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ' ';
+      })
+      .replace(/&#(\d+);/g, (_m, dec: string) => {
+        const cp = parseInt(dec, 10);
+        return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : ' ';
+      })
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ');
+
+    const bareUrlRe = /https?:\/\/[^\s<>"')]+/gi;
+    let urlMatch: RegExpExecArray | null;
+    while ((urlMatch = bareUrlRe.exec(plainText)) !== null) {
+      const cleanedRaw = urlMatch[0].replace(/[.,!?;:\]]+$/, '');
+      consider(cleanedRaw, cleanedRaw, 2);
+    }
+
+    const shortlinkRe =
+      /(?<![a-z0-9/@.-])((?:buff\.ly|amzn\.to|a\.co|link\.amazon|howl\.me|howl\.link|rstyle\.me|bit\.ly|tinyurl\.com|tidd\.ly|shop-links\.co|bby\.me|geni\.us)\/[A-Za-z0-9._~:/?#[\]@!$&'()*+,;=-]+)/gi;
+    let shortMatch: RegExpExecArray | null;
+    while ((shortMatch = shortlinkRe.exec(plainText)) !== null) {
+      const token = shortMatch[1].replace(/[.,!?;:\]]+$/, '');
+      if (token.includes('/') && token.split('/')[1]?.length >= 2) {
+        consider(`https://${token}`, token, 1);
+      }
+    }
   }
 
   // 2. Also check feedburner:origLink if present

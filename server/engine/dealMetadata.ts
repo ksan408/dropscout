@@ -24,6 +24,9 @@ const AGGREGATOR_HOSTS = new Set([
   'gamerpower.com',
   'cheapshark.com',
   'gg.deals',
+  'bsky.app',
+  'toolguyd.com',
+  'tomshardware.com',
 ]);
 
 const KNOWN_MERCHANTS: ReadonlyArray<[RegExp, string]> = [
@@ -37,12 +40,15 @@ const KNOWN_MERCHANTS: ReadonlyArray<[RegExp, string]> = [
   [/\bwalmart\b/i, 'Walmart'],
   [/\btarget\b/i, 'Target'],
   [/\bbest\s*buy\b/i, 'Best Buy'],
+  [/\bgame\s*stop\b/i, 'GameStop'],
   [/\bcostco\b/i, 'Costco'],
   [/\bnewegg\b/i, 'Newegg'],
   [/\bb&h(?:\s+photo)?\b/i, 'B&H Photo'],
   [/\bmicro\s*center\b/i, 'Micro Center'],
   [/\bhome\s+depot\b/i, 'Home Depot'],
   [/\blowe'?s\b/i, "Lowe's"],
+  [/\bacme\s+tools\b/i, 'Acme Tools'],
+  [/\bwoot\b/i, 'Woot'],
   [/\bebay\b/i, 'eBay'],
   [/\bcvs\b/i, 'CVS'],
   [/\bwalgreens\b/i, 'Walgreens'],

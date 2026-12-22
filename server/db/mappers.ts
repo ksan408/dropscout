@@ -203,7 +203,8 @@ export function mapFeedRow(row: FeedRow): FeedConfig {
   const feedType: FeedType =
     rawType === 'JSON_GAMERPOWER' ||
     rawType === 'JSON_CHEAPSHARK' ||
-    rawType === 'JSON_STEAM_SPECIALS'
+    rawType === 'JSON_STEAM_SPECIALS' ||
+    rawType === 'JSON_EPIC'
       ? rawType
       : 'RSS';
   return {
